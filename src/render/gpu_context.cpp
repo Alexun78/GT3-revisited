@@ -456,25 +456,6 @@ bool GpuContext::init(SDL_Window* window, const GpuOptions& options) {
     vs_copy_ = make_shader(Stage::CopyVertex);
     fs_copy_ = make_shader(Stage::CopyFragment);
     if (!gles_) fs_half_ = make_shader(Stage::HalfFragment);
-    if (!gles_) {
-        // (vertex: VertexUniforms, VertexLighting, GbufVertexUniforms; fragment: their own and GbufFragUniforms)
-        const ShaderCode vs[4] = {GT3R_SHADER_CODE(model_vert_gbuf), GT3R_SHADER_CODE(model_vert_fast_gbuf),
-                                  GT3R_SHADER_CODE(model_clip_vert_gbuf), GT3R_SHADER_CODE(model_vert_copy_gbuf)};
-        const ShaderCode fs[9] = {GT3R_SHADER_CODE(model_frag_gbuf), GT3R_SHADER_CODE(model_frag_plain_gbuf),
-                                  GT3R_SHADER_CODE(model_frag_opaque_gbuf), GT3R_SHADER_CODE(model_frag_fast_gbuf),
-                                  GT3R_SHADER_CODE(model_frag_fast_opaque_gbuf), GT3R_SHADER_CODE(model_frag_fast_uvr_gbuf),
-                                  GT3R_SHADER_CODE(model_frag_fast_uvr_opaque_gbuf), GT3R_SHADER_CODE(model_frag_fx_gbuf),
-                                  GT3R_SHADER_CODE(model_frag_copy_gbuf)};
-        bool all = true;
-        for (int i = 0; i < 4; ++i) all = (gbuf_vs_[i] = create_shader(vs[i], true, 0, 3)) && all;
-        for (int i = 0; i < 9; ++i) all = (gbuf_fs_[i] = create_shader(fs[i], false, i >= 3 && i <= 6 ? 1 : 3, 2)) && all;
-        if (!all) {
-            LOG_WARN("3D renderer: no G-buffer shader variants; the lighting passes draw the scene again");
-            for (SDL_GPUShader*& s : gbuf_vs_) s = s ? (SDL_ReleaseGPUShader(device_, s), nullptr) : nullptr;
-            for (SDL_GPUShader*& s : gbuf_fs_) s = s ? (SDL_ReleaseGPUShader(device_, s), nullptr) : nullptr;
-        }
-    }
-
     stencil_ = stencil_supported_ = false;
     if (!gles_)
         for (SDL_GPUTextureFormat f : {SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT, SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT})
@@ -900,7 +881,42 @@ bool GpuContext::cinema_supported() const {
            (SDL_GetGPUShaderFormats(device_) & (SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL)) != 0;
 }
 
+// The GBUF variants, created when the lighting passes are first asked for (prepare_cinema): a race with the original's
+// lighting never draws with them.
+bool GpuContext::ensure_gbuffer_shaders() {
+    if (gbuffer_shaders()) return true;
+    if (gles_ || gbuf_failed_) return false;
+    // (vertex: VertexUniforms, VertexLighting, GbufVertexUniforms; fragment: their own and GbufFragUniforms)
+    const ShaderCode vs[4] = {GT3R_SHADER_CODE(model_vert_gbuf), GT3R_SHADER_CODE(model_vert_fast_gbuf),
+                              GT3R_SHADER_CODE(model_clip_vert_gbuf), GT3R_SHADER_CODE(model_vert_copy_gbuf)};
+    const ShaderCode fs[9] = {GT3R_SHADER_CODE(model_frag_gbuf), GT3R_SHADER_CODE(model_frag_plain_gbuf),
+                              GT3R_SHADER_CODE(model_frag_opaque_gbuf), GT3R_SHADER_CODE(model_frag_fast_gbuf),
+                              GT3R_SHADER_CODE(model_frag_fast_opaque_gbuf), GT3R_SHADER_CODE(model_frag_fast_uvr_gbuf),
+                              GT3R_SHADER_CODE(model_frag_fast_uvr_opaque_gbuf), GT3R_SHADER_CODE(model_frag_fx_gbuf),
+                              GT3R_SHADER_CODE(model_frag_copy_gbuf)};
+    SDL_GPUShader* v[4] = {};
+    SDL_GPUShader* f[9] = {};
+    bool all = true;
+    for (int i = 0; i < 4; ++i) all = (v[i] = create_shader(vs[i], true, 0, 3)) && all;
+    for (int i = 0; i < 9; ++i) all = (f[i] = create_shader(fs[i], false, i >= 3 && i <= 6 ? 1 : 3, 2)) && all;
+    if (!all) {
+        LOG_WARN("3D renderer: no G-buffer shader variants; the lighting passes draw the scene again");
+        for (SDL_GPUShader* s : v)
+            if (s) SDL_ReleaseGPUShader(device_, s);
+        for (SDL_GPUShader* s : f)
+            if (s) SDL_ReleaseGPUShader(device_, s);
+        gbuf_failed_ = true;
+        return false;
+    }
+    // (the fragment shaders first: gbuffer_shaders() reads the first vertex shader)
+    for (int i = 0; i < 9; ++i) gbuf_fs_[i] = f[i];
+    for (int i = 1; i < 4; ++i) gbuf_vs_[i] = v[i];
+    gbuf_vs_[0] = v[0];
+    return true;
+}
+
 void GpuContext::prepare_cinema() {
+    if (cinema_supported()) ensure_gbuffer_shaders();
     if (cinema_supported() && gbuffer_shaders() && gbuffer_merged() && !gbuf_warm_) {
         gbuf_warm_ = true; // (the G-buffer pass's pipelines: warm_pipelines builds them too from now on)
         if (warm_) warm_pipelines();
