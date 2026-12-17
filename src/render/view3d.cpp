@@ -1625,7 +1625,14 @@ bool View3D::upload_clipped(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
                     vertex(a0), vertex(a1), vertex(a2);
                     const u8 o0 = outside[a0], o1 = outside[a1], o2 = outside[a2];
                     if (((o0 | o1 | o2) & 0x40) == 0) continue; // (all inside the guard band: drawn whole)
-                    if ((o0 & o1 & o2 & 0x3F) != 0) continue;   // (all beyond one plane: not seen)
+                    if ((o0 & o1 & o2 & 0x3F) != 0) {           // (all beyond one plane: not seen)
+                        // Wholly past GT3's far plane, which the GPU's own far plane doesn't cut: the
+                        // main draw drops it, so the primitive is listed (and so keeps its discard,
+                        // View3D::encode's prim_no_clip). Nearer than GT3's near plane needs nothing:
+                        // the GPU's (0.1 m) leaves a band of about 3 cm in front of the camera.
+                        if ((o0 & o1 & o2 & 0x10) != 0) had_outside = true;
+                        continue;
+                    }
                     had_outside = true;
                     // Clipped in the order of their positions (clip_order), the same for every pass
                     // that lists this triangle; the stored order is a rotation of it (even) or not.
@@ -3071,9 +3078,11 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
                     key.env_refl = true;
             }
         }
-        // Alpha-to-coverage for the item's cut-outs (DrawItem::alpha_coverage): with MSAA, opaque, a whole pass or a split
-        // one's passing half (1: GS AFAIL RGB_ONLY's failing half 2 stays a blend), not an accumulation's render (its
-        // renders smooth the edges themselves). A frame alpha written takes the covered alpha. On the fast path, or the
+        // Alpha-to-coverage for the item's cut-outs (DrawItem::alpha_coverage): with MSAA, opaque, a whole pass (not a
+        // split one's halves: GS AFAIL RGB_ONLY's two keep the hard test, each the other's complement), not an
+        // accumulation's render (its renders smooth the edges themselves), and only in a multisampled pass (bind's
+        // off-screen particles' and one-sample passes have one sample: there the hard test). A frame alpha written takes
+        // the covered alpha. On the fast path, or the
         // plain one's slow draws (a node fading in or out of a visibility list, its dither then no coverage, a tint):
         // the same look either way, no step as a fade ends.
         const bool slow_plain = key.plain && !key.fast_plain && !key.clipped && !key.fx && !key.gs_filter && !key.spin_copy &&
@@ -3081,9 +3090,9 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
                                 !v.item->wheel_blur && !(opt.clear[3] < 1.0f && !cover_fa) &&
                                 (p.flags & (scene::kFrameAlpha | scene::kAlphaTest | scene::kFullAlphaAll)) !=
                                     (scene::kFrameAlpha | scene::kAlphaTest | scene::kFullAlphaAll);
-        key.alpha_coverage = v.item->alpha_coverage && (key.fast_plain || slow_plain) && alpha_test_active && !blended_p && half <= 1 &&
-                             key.alpha != AlphaWrite::Only && !key.accum &&
-                             ctx_.sample_count() != SDL_GPU_SAMPLECOUNT_1;
+        key.alpha_coverage = v.item->alpha_coverage && (key.fast_plain || slow_plain) && alpha_test_active && !blended_p && half == 0 &&
+                             key.alpha != AlphaWrite::Only && !key.accum && !key.single && !key.offscreen && !osp_pass_ &&
+                             !one_sample_pass_ && ctx_.sample_count() != SDL_GPU_SAMPLECOUNT_1;
         // Not in the G-buffer, an opaque draw before any of it (the sky, the backdrop) writes what the targets were cleared
         // to rather than leave them as they are: the same G-buffer, and an Adreno keeps its depth rejection (LRZ) on, which
         // it turns off for a draw that writes some targets and not others. The later opaque draws outside the G-buffer
@@ -3685,11 +3694,12 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
                 auto& ordered = opaque_order_;
                 sorted.clear();
                 ordered.clear();
-                // Opaque state-sorting groups no_discard/pipeline/texture draws to cut mobile driver
-                // encode churn and preserve Adreno LRZ, while desktop keeps original draw order so
-                // distant depth ties stay bit-exact (and desktop RADV avoids sort bookkeeping cost).
-                // Depth-only passes (osp_pass_ == 1) write no color and are always order-independent.
-                const bool do_sort = (osp_pass_ == 1) || platform::is_mobile();
+                // Grouping the solid draws cuts the driver's work between draws and keeps a tiler's
+                // early depth test (Adreno's LRZ) working; the model's own order keeps distant
+                // surfaces at equal depth resolving as the game draws them. [video] scenery_sort
+                // chooses (GpuContext::scenery_sort; automatic: phones and tablets). Depth-only
+                // passes (osp_pass_ == 1) write no color, so their order never shows.
+                const bool do_sort = (osp_pass_ == 1) || ctx_.scenery_sort();
                 const GpuModel* models[8]{};
                 int nmodels = 0;
                 auto model_rank = [&](const GpuModel* m) -> u64 {

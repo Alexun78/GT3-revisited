@@ -177,6 +177,10 @@ struct Texture {
     // (a PCSX2 picture's widened from the GS's 0x80 too: 250 to 255 where the disc's was 255), so no value of it is
     // exact: block compression may encode it with its alpha (render::block_encodable).
     bool pack = false;
+    // > 0: a cut-out drawn by alpha-to-coverage (DrawItem::alpha_coverage), its mip levels coverage-preserving: each keeps
+    // the share of level 0's texels whose alpha reaches this (its alpha test's threshold, 1..255). 0: the plain means. The
+    // game sets it; nothing in GT3 does.
+    u8 coverage_ref = 0;
     // A livery's coverage of each texel (0..255; gtm1::overlay_livery), null when no livery covers it: the
     // lower-detail models take a livery from the textures that have one (formats/model/livery_transfer.h).
     std::shared_ptr<const std::vector<u8>> livery_cover;

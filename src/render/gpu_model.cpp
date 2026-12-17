@@ -212,8 +212,13 @@ GpuModel::GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometr
         ti.no_mips = t.no_mips;
         textures_.push_back(ti);
     }
-    if (ctx.cinema_supported()) {
-        rt_source_ = build_rt_source(model);
+    if (ctx.ray_tracing() && ctx.cinema_supported()) {
+        std::unique_ptr<RtModelSource> source = build_rt_source(model);
+        if (source && !source->tris.empty()) {
+            rt_build_ = std::make_shared<RtBlasBuild>();
+            rt_build_->source = std::move(source);
+            build_rt_blas_async(rt_build_);
+        }
     }
     if (DeferredUploads* d = DeferredUploads::current()) { // (uploaded later, by run() on the GPU's thread)
         if (keep_) geometry_ = {vertices, indices};
@@ -272,7 +277,8 @@ GpuModel::Prepared GpuModel::prepare(BlockFormat format, const scene::Model& mod
         const size_t n = size_t(t.width) * t.height;
         p.min_alphas[k] = texture_min_alpha(t.rgba.data(), n);
         const std::array<u64, 2> hash = t.rgba.size() == n ? t.rgba.hash() : texel_hash(t.rgba.data(), n);
-        p.levels[k] = prepare_texture(format, t.width, t.height, t.rgba.data(), hash, !t.no_mips && !t.nearest, t.pack);
+        p.levels[k] = prepare_texture(format, t.width, t.height, t.rgba.data(), hash, !t.no_mips && !t.nearest, t.coverage_ref,
+                                      t.pack);
     }
     return p;
 }
@@ -298,6 +304,7 @@ GpuModel::GpuModel(GpuContext& ctx, Prepared p, bool in_steps) : ctx_(&ctx), dev
         ti.clamp_u = t.clamp_u;
         ti.clamp_v = t.clamp_v;
         ti.no_mips = t.no_mips;
+        ti.coverage_ref = t.coverage_ref;
         ti.min_alpha = k < p.min_alphas.size() ? p.min_alphas[k] : u8(0);
         textures_.push_back(ti);
     }
@@ -385,7 +392,7 @@ void GpuModel::upload(const std::vector<scene::Vertex>& vertices, const std::vec
                                                                : texel_hash(t.rgba.data(), n);
             const bool want_compress = !t.no_mips && !t.nearest;
             textures_[k].texture = ctx_->acquire_texture(up, t.width, t.height, t.rgba.data(), &hash, want_compress,
-                                                         &textures_[k].compressed, t.pack);
+                                                         &textures_[k].compressed, t.coverage_ref, t.pack);
             textures_[k].width = t.width, textures_[k].height = t.height;
         }
         if (!textures_[k].texture) LOG_WARN("Texture '%s' (%ux%u) not uploaded", t.name.c_str(), t.width, t.height);
@@ -448,10 +455,10 @@ bool GpuModel::update_textures(const std::vector<TextureUpdate>& updates) {
             continue;
         }
         if (!t->compressed && ctx_->take_texture(t->texture)) {
-            up.update_rgba(t->texture, t->width, t->height, u.rgba->data(), true, true);
+            up.update_rgba(t->texture, t->width, t->height, u.rgba->data(), true, true, t->coverage_ref);
             t->min_alpha = texture_min_alpha(u.rgba->data(), u.rgba->size());
             t->dynamic = true;
-        } else if (SDL_GPUTexture* own = up.texture_rgba(t->width, t->height, u.rgba->data(), true)) {
+        } else if (SDL_GPUTexture* own = up.texture_rgba(t->width, t->height, u.rgba->data(), true, false, nullptr, nullptr, t->coverage_ref)) {
             ctx_->release_texture(t->texture); // other models keep drawing the shared texels
             t->texture = own;
             t->compressed = false;
@@ -531,14 +538,11 @@ void GpuModel::index_nodes() {
 }
 
 const RtModelBlas* GpuModel::rt_blas() const {
-    if (!rt_blas_built_) {
-        rt_blas_built_ = true;
-        if (rt_source_) {
-            rt_blas_ = build_rt_blas(*rt_source_);
-            rt_source_.reset();
-        }
-    }
-    return rt_blas_.get();
+    return rt_build_ && rt_build_->done.load(std::memory_order_acquire) ? rt_build_->blas.get() : nullptr;
+}
+
+bool GpuModel::rt_blas_pending() const {
+    return rt_build_ && !rt_build_->done.load(std::memory_order_acquire);
 }
 
 GpuModel::~GpuModel() {

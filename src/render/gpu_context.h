@@ -28,6 +28,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -176,6 +177,9 @@ struct GpuOptions {
     float render_scale = 1.0f; // 3D resolution relative to the display (0.5..4); the UI stays native
     int anisotropy = 4;        // anisotropic texture filtering: 1 (off), 2, 4, 8 or 16
     bool texture_compression = false; // GPU block-compress static model textures ([video] texture_compression)
+    // Solid scenery drawn grouped by model, pipeline and texture ([video] scenery_sort, View3D::encode); unset: on for
+    // phones and tablets.
+    std::optional<bool> scenery_sort;
     bool gles = false;         // OpenGL ES first, SDL_GPU after ([video] gpu = gles; GT3R_GLES builds)
     bool angle = true;         // Windows: OpenGL ES through ANGLE when bundled (off: gpu = gles_driver)
     // VR builds (GT3R_XR): create the device through the headset's OpenXR runtime when there is
@@ -245,14 +249,15 @@ struct PreparedTexture {
     std::array<u64, 2> hash{};                // texel_hash of the width x height texels
     BlockFormat made_for = BlockFormat::None; // the Uploader's block format they were made for
     bool compressed = false;                  // `blocks`: every level's; otherwise `texels`: levels 1 .. (level 0: the picture's own)
+    u8 coverage_ref = 0;                      // scene::Texture::coverage_ref: its levels coverage-preserving
     std::vector<std::vector<u8>> blocks;
     std::vector<std::vector<u32>> texels;
 };
 // What acquire_texture works out for a new texture, on any thread: `rgba` the width x height texels, `compressed` the
-// Uploader's block format (GpuContext::compressed_format()), `compress` acquire_texture's.
-// `pack`: a texture pack's picture (scene::Texture::pack; block_encodable).
+// Uploader's block format (GpuContext::compressed_format()), `compress` acquire_texture's, `coverage_ref`
+// scene::Texture::coverage_ref (0: plain mipmaps). `pack`: a texture pack's picture (scene::Texture::pack; block_encodable).
 PreparedTexture prepare_texture(BlockFormat compressed, u32 width, u32 height, const u32* rgba, const std::array<u64, 2>& hash,
-                                bool compress, bool pack = false);
+                                bool compress, u8 coverage_ref = 0, bool pack = false);
 
 class GpuContext {
 public:
@@ -337,12 +342,21 @@ public:
     static constexpr SDL_GPUTextureFormat kGbufAlbFormat = kColorFormat;
     // The depth format is sampled too, one sample per pixel: the lighting passes read the scene's own depth then.
     bool depth_sampleable() const { return depth_sampleable_; }
+    // Ray tracing chosen ([video] ray_tracing with Full lighting): the models loaded while it is on keep the triangles
+    // their ray tracing trees are built from (GpuModel::rt_blas); with it off they keep none. Set by the game before it
+    // loads a race's models.
+    void set_ray_tracing(bool on) { ray_tracing_ = on; }
+    bool ray_tracing() const { return ray_tracing_; }
     // Block-compressed textures for opaque pictures ([video] texture_compression). The format is the first of ASTC 4x4,
     // BC7 and BC3 the device offers and draws right: each is tried with a picture of known texels
     // (check_block_format) the first time the setting is on. Not supported: none left.
     bool texture_compression_supported() const { return hw_compressed_format_ != BlockFormat::None; }
     bool texture_compression() const { return texture_compression_ && hw_compressed_format_ != BlockFormat::None; }
     void set_texture_compression(bool on);
+    // [video] scenery_sort: the color pass draws a run of solid scenery grouped (its surfaces without cutouts first,
+    // then by model, pipeline and texture) instead of in the model's order. Taken from the next frame.
+    bool scenery_sort() const { return scenery_sort_; }
+    void set_scenery_sort(bool on) { scenery_sort_ = on; }
     BlockFormat compressed_format() const { return texture_compression_ ? hw_compressed_format_ : BlockFormat::None; }
     SDL_GPUSampleCount sample_count() const { return samples_; }
     // The SPIN_COPIES shader variants were created (PipelineKey::spin_copy).
@@ -409,10 +423,11 @@ public:
     // counted per holder (GpuModel). GT3 repeats most textures across LOD sets and models (a
     // race: 3,674 uploads, 839 distinct), and the Galaxy A15's Mali driver spends ~185 KB of
     // memory on every texture object besides its texels. New ones upload with `up`.
-    // `hash` (when known): texel_hash of the width x height texels. `pack`: a texture pack's picture (block_encodable).
+    // `hash` (when known): texel_hash of the width x height texels. `coverage_ref`: scene::Texture::coverage_ref (0: plain
+    // mipmaps). `pack`: a texture pack's picture (block_encodable).
     SDL_GPUTexture* acquire_texture(Uploader& up, u32 width, u32 height, const u32* rgba,
                                     const std::array<u64, 2>* hash = nullptr, bool compress = false,
-                                    bool* out_compressed = nullptr, bool pack = false);
+                                    bool* out_compressed = nullptr, u8 coverage_ref = 0, bool pack = false);
     // acquire_texture of a texture prepare_texture made (`rgba`: its texels; `compress`, `pack`: as made with). One made for
     // another block format than `up`'s is made here as acquire_texture makes it.
     SDL_GPUTexture* acquire_prepared(Uploader& up, const PreparedTexture& prepared, const u32* rgba, bool compress,
@@ -472,6 +487,7 @@ private:
 
     SDL_GPUDevice* device_ = nullptr;
     bool gles_ = false;
+    bool ray_tracing_ = false;
     bool anisotropy_ = true; // the device was created with anisotropic filtering
     int aniso_level_ = 4;    // the samplers' anisotropy (when anisotropy_)
     int aniso_max_ = 16;     // the device's limit (SDL_GPU: 16 wherever it has anisotropy)
@@ -533,6 +549,7 @@ private:
     SDL_GPUTextureFormat accum_format_ = kColorFormat;
     BlockFormat hw_compressed_format_ = BlockFormat::None;
     bool texture_compression_ = false, compression_checked_ = false;
+    bool scenery_sort_ = false;
     SDL_GPUSampleCount samples_ = SDL_GPU_SAMPLECOUNT_1;
     bool msaa_supported(SDL_GPUSampleCount c) const; // both the color and the depth target
     std::unordered_map<u64, SDL_GPUGraphicsPipeline*> pipelines_;
@@ -549,6 +566,7 @@ private:
         u32 width, height;
         u64 hash[2]; // two independent 64-bit hashes of the texels
         bool compressed = false;
+        u8 coverage_ref = 0; // (the same texels with coverage-preserving levels are another texture)
         auto operator<=>(const TextureKey&) const = default;
     };
     struct SharedTexture {
@@ -639,11 +657,13 @@ public:
     SDL_GPUBuffer* buffer(SDL_GPUBufferUsageFlags usage, const void* data, u32 size);
     // `compress`: in the Uploader's block format, uncompressed where the device cannot make that one; `compressed` tells.
     // `hash`: the texels' texel_hash, for the disk cache of encoded blocks (render/block_cache.h); none, not kept.
+    // `coverage_ref`: scene::Texture::coverage_ref (0: plain mipmaps).
     SDL_GPUTexture* texture_rgba(u32 width, u32 height, const u32* rgba, bool mipmaps, bool compress = false,
-                                 bool* compressed = nullptr, const std::array<u64, 2>* hash = nullptr);
+                                 bool* compressed = nullptr, const std::array<u64, 2>* hash = nullptr, u8 coverage_ref = 0);
     // New texels for a texture made by texture_rgba (same size and mipmaps). cycle: frames
     // still drawing keep the old texels.
-    void update_rgba(SDL_GPUTexture* texture, u32 width, u32 height, const u32* rgba, bool mipmaps, bool cycle);
+    void update_rgba(SDL_GPUTexture* texture, u32 width, u32 height, const u32* rgba, bool mipmaps, bool cycle,
+                     u8 coverage_ref = 0);
     bool submit();
 
 private:

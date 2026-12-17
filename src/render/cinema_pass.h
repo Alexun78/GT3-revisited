@@ -395,6 +395,10 @@ private:
     // (cinema_taau.frag, then cinema_rcas.frag through `spare`, the same size and format; both left undefined otherwise).
     // False (nothing drawn) when it cannot run. Another upscaler (DLSS) takes the same input and writes `out` instead.
     bool encode_upscale(SDL_GPUCommandBuffer* cmd, const UpscaleInput& in, SDL_GPUTexture* out, SDL_GPUTexture* spare);
+    // The ray tracing pipelines, this view's own, made the first time it traces (false: the device cannot make them,
+    // and the view draws without ray tracing from then on).
+    bool ensure_rt_pipelines();
+    void release_rt_pipelines();
     void release_targets();
     void release_pipelines();
 
@@ -533,6 +537,9 @@ private:
     // Ray tracing scene and lazy targets (allocated only when rt_mode > 0).
     std::unique_ptr<RtScene> rt_scene_;
     std::unique_ptr<rt_hw::Scene> rt_hw_; // its acceleration structures on the GPU's ray tracing hardware
+    int last_rt_mode_ = 0;
+    bool rt_was_active_ = false; // the last frame traced (rt_scene_ ready); until then the shadow maps draw
+    bool rt_pipelines_failed_ = false;
     int rt_w_ = 0, rt_h_ = 0;
     int rt_gi_w_ = 0, rt_gi_h_ = 0;
     uint32_t rt_frame_ = 0;
