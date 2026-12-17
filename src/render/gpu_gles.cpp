@@ -21,11 +21,14 @@
 #include <GLES3/gl3.h>       // third_party/khronos
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 #ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
@@ -982,8 +985,77 @@ bool gt3r_gl_GPUTextureSupportsSampleCount(SDL_GPUDevice* device, SDL_GPUTexture
 // Shaders and pipelines
 // ---------------------------------------------------------------------------
 
+// GT3R_GPU_MEMLOG=1 (diagnosis): every SDL_GPU texture, buffer, transfer buffer, shader and graphics pipeline the
+// renderer creates or releases, in the log ("MEMLOG"), with its size (textures: their texels, levels, layers and
+// samples), the live totals and the caller's address relative to the executable's base (addr2line -e gt4r.exe
+// 0x140000000+address). On SDL_GPU only, where the calls pass through here (GT3R_GLES builds).
+#ifdef _WIN32
+extern "C" char __ImageBase;
+#endif
+namespace {
+struct MemLog {
+    std::mutex mutex; // (the pipelines are warmed on a thread of their own)
+    bool on = SDL_getenv("GT3R_GPU_MEMLOG") != nullptr;
+    std::unordered_map<const void*, std::pair<unsigned long long, int>> live; // bytes, kind
+    unsigned long long total[4]{};
+    int pipelines = 0;
+};
+MemLog& memlog() { static MemLog m; return m; }
+unsigned long long rel(void* a) {
+#ifdef _WIN32
+    return (unsigned long long)((char*)a - &__ImageBase);
+#else
+    return (unsigned long long)a;
+#endif
+}
+const char* kKind[4] = {"tex", "buf", "xfer", "pipe"};
+void memlog_add(const void* p, unsigned long long bytes, int kind, void* caller, const char* what) {
+    MemLog& m = memlog();
+    if (!m.on || !p) return;
+    const std::lock_guard lock(m.mutex);
+    m.live[p] = {bytes, kind};
+    m.total[kind] += bytes;
+    if (kind == 3) m.pipelines++;
+    LOG_INFO("MEMLOG + %s %s %llu KB @%llx | tex %llu buf %llu xfer %llu MB pipes %d", kKind[kind], what, bytes >> 10, rel(caller),
+             m.total[0] >> 20, m.total[1] >> 20, m.total[2] >> 20, m.pipelines);
+}
+void memlog_del(const void* p, void* caller) {
+    MemLog& m = memlog();
+    if (!m.on || !p) return;
+    const std::lock_guard lock(m.mutex);
+    auto it = m.live.find(p);
+    if (it == m.live.end()) return;
+    m.total[it->second.second] -= it->second.first;
+    if (it->second.second == 3) m.pipelines--;
+    LOG_INFO("MEMLOG - %s %llu KB @%llx", kKind[it->second.second], it->second.first >> 10, rel(caller));
+    m.live.erase(it);
+}
+unsigned long long tex_bytes(const SDL_GPUTextureCreateInfo* i) {
+    unsigned long long bpp = 4;
+    switch (i->format) {
+    case SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT: case SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT: bpp = 8; break;
+    case SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT: bpp = 16; break;
+    case SDL_GPU_TEXTUREFORMAT_R8_UNORM: bpp = 1; break;
+    case SDL_GPU_TEXTUREFORMAT_R16_FLOAT: case SDL_GPU_TEXTUREFORMAT_R8G8_UNORM: case SDL_GPU_TEXTUREFORMAT_D16_UNORM: bpp = 2; break;
+    default: break;
+    }
+    unsigned long long px = 0, w = i->width, h = i->height;
+    for (Uint32 l = 0; l < (i->num_levels ? i->num_levels : 1); ++l) px += (w ? w : 1) * (h ? h : 1), w /= 2, h /= 2;
+    const unsigned long long layers = i->type == SDL_GPU_TEXTURETYPE_CUBE ? 6 : (i->layer_count_or_depth ? i->layer_count_or_depth : 1);
+    unsigned long long s = 1;
+    switch (i->sample_count) { case SDL_GPU_SAMPLECOUNT_2: s = 2; break; case SDL_GPU_SAMPLECOUNT_4: s = 4; break; case SDL_GPU_SAMPLECOUNT_8: s = 8; break; default: break; }
+    return px * bpp * layers * s;
+}
+} // namespace
+
 SDL_GPUShader* gt3r_gl_CreateGPUShader(SDL_GPUDevice* device, const SDL_GPUShaderCreateInfo* info) {
-    if (!g_device) return SDL_CreateGPUShader(device, info);
+    if (!g_device) {
+        static const bool on = SDL_getenv("GT3R_GPU_MEMLOG") != nullptr;
+        static std::atomic<int> n{0};
+        static std::atomic<size_t> bytes{0};
+        if (on && info) n++, bytes += info->code_size, LOG_INFO("MEMLOG shader %zu B (%d, %zu KB) @%llx", info->code_size, n.load(), bytes.load() >> 10, rel(__builtin_return_address(0)));
+        return SDL_CreateGPUShader(device, info);
+    }
     if (!device || !info || info->format != SDL_GPU_SHADERFORMAT_PRIVATE) {
         SDL_SetError("OpenGL ES shaders must be GLSL ES 3.00 (SDL_GPU_SHADERFORMAT_PRIVATE)");
         return nullptr;
@@ -1063,7 +1135,7 @@ GLuint program_for(SDL_GPUDevice* dev, const SDL_GPUShader* vs, const SDL_GPUSha
 
 SDL_GPUGraphicsPipeline* gt3r_gl_CreateGPUGraphicsPipeline(SDL_GPUDevice* device,
                                                            const SDL_GPUGraphicsPipelineCreateInfo* info) {
-    if (!g_device) return SDL_CreateGPUGraphicsPipeline(device, info);
+    if (!g_device) { auto* r = SDL_CreateGPUGraphicsPipeline(device, info); memlog_add(r, 0, 3, __builtin_return_address(0), "pipeline"); return r; }
     if (!device || !info || !info->vertex_shader || !info->fragment_shader) return nullptr;
     begin_gl(device);
     GLuint prog = program_for(device, info->vertex_shader, info->fragment_shader);
@@ -1125,7 +1197,7 @@ SDL_GPUGraphicsPipeline* gt3r_gl_CreateGPUGraphicsPipeline(SDL_GPUDevice* device
 }
 
 void gt3r_gl_ReleaseGPUGraphicsPipeline(SDL_GPUDevice* device, SDL_GPUGraphicsPipeline* pipeline) {
-    if (!g_device) return SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    if (!g_device) { memlog_del(pipeline, __builtin_return_address(0)); return SDL_ReleaseGPUGraphicsPipeline(device, pipeline); }
     delete pipeline; // programs are shared and kept with the device
 }
 
@@ -1164,7 +1236,15 @@ void gt3r_gl_ReleaseGPUSampler(SDL_GPUDevice* device, SDL_GPUSampler* sampler) {
 // ---------------------------------------------------------------------------
 
 SDL_GPUTexture* gt3r_gl_CreateGPUTexture(SDL_GPUDevice* device, const SDL_GPUTextureCreateInfo* info) {
-    if (!g_device) return SDL_CreateGPUTexture(device, info);
+    if (!g_device) {
+        auto* r = SDL_CreateGPUTexture(device, info);
+        if (memlog().on && r && info) {
+            char what[96];
+            SDL_snprintf(what, sizeof what, "%ux%ux%u f%d u%x s%d l%u", info->width, info->height, info->layer_count_or_depth, int(info->format), info->usage, int(info->sample_count), info->num_levels);
+            memlog_add(r, tex_bytes(info), 0, __builtin_return_address(0), what);
+        }
+        return r;
+    }
     TexFormat f;
     if (!device || !info || !tex_format(info->format, &f) || info->width == 0 || info->height == 0) {
         SDL_SetError("OpenGL ES: unsupported texture");
@@ -1215,7 +1295,7 @@ SDL_GPUTexture* gt3r_gl_CreateGPUTexture(SDL_GPUDevice* device, const SDL_GPUTex
 }
 
 void gt3r_gl_ReleaseGPUTexture(SDL_GPUDevice* device, SDL_GPUTexture* texture) {
-    if (!g_device) return SDL_ReleaseGPUTexture(device, texture);
+    if (!g_device) { memlog_del(texture, __builtin_return_address(0)); return SDL_ReleaseGPUTexture(device, texture); }
     if (!texture) return;
     begin_gl(device);
     if (device) forget_fbos(device, texture);
@@ -1227,7 +1307,7 @@ void gt3r_gl_ReleaseGPUTexture(SDL_GPUDevice* device, SDL_GPUTexture* texture) {
 unsigned gt3r_gl_texture_name(SDL_GPUTexture* texture) { return texture ? texture->tex : 0; }
 
 SDL_GPUBuffer* gt3r_gl_CreateGPUBuffer(SDL_GPUDevice* device, const SDL_GPUBufferCreateInfo* info) {
-    if (!g_device) return SDL_CreateGPUBuffer(device, info);
+    if (!g_device) { auto* r = SDL_CreateGPUBuffer(device, info); if (info) memlog_add(r, info->size, 1, __builtin_return_address(0), "buffer"); return r; }
     if (!device || !info || info->size == 0) return nullptr;
     begin_gl(device);
     auto* b = new SDL_GPUBuffer();
@@ -1241,7 +1321,7 @@ SDL_GPUBuffer* gt3r_gl_CreateGPUBuffer(SDL_GPUDevice* device, const SDL_GPUBuffe
 }
 
 void gt3r_gl_ReleaseGPUBuffer(SDL_GPUDevice* device, SDL_GPUBuffer* buffer) {
-    if (!g_device) return SDL_ReleaseGPUBuffer(device, buffer);
+    if (!g_device) { memlog_del(buffer, __builtin_return_address(0)); return SDL_ReleaseGPUBuffer(device, buffer); }
     if (!buffer) return;
     begin_gl(device);
     glDeleteBuffers(1, &buffer->buf);
@@ -1250,7 +1330,7 @@ void gt3r_gl_ReleaseGPUBuffer(SDL_GPUDevice* device, SDL_GPUBuffer* buffer) {
 
 SDL_GPUTransferBuffer* gt3r_gl_CreateGPUTransferBuffer(SDL_GPUDevice* device,
                                                        const SDL_GPUTransferBufferCreateInfo* info) {
-    if (!g_device) return SDL_CreateGPUTransferBuffer(device, info);
+    if (!g_device) { auto* r = SDL_CreateGPUTransferBuffer(device, info); if (info) memlog_add(r, info->size, 2, __builtin_return_address(0), "transfer"); return r; }
     if (!info) return nullptr;
     auto* t = new SDL_GPUTransferBuffer();
     t->data.resize(info->size);
@@ -1258,7 +1338,7 @@ SDL_GPUTransferBuffer* gt3r_gl_CreateGPUTransferBuffer(SDL_GPUDevice* device,
 }
 
 void gt3r_gl_ReleaseGPUTransferBuffer(SDL_GPUDevice* device, SDL_GPUTransferBuffer* transfer_buffer) {
-    if (!g_device) return SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+    if (!g_device) { memlog_del(transfer_buffer, __builtin_return_address(0)); return SDL_ReleaseGPUTransferBuffer(device, transfer_buffer); }
     delete transfer_buffer;
 }
 
