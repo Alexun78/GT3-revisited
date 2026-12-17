@@ -38,9 +38,8 @@ struct ThermalStep {
 };
 
 // The ladder for a display offering `refresh_rates` (Hz, any order; empty: `current_hz` alone): every rate of 55 Hz and
-// over, and every whole fraction of one (120 / 2 = 60) of 55 and over, the costliest first; each rate on the display
-// refresh of the same rate where there is one (vsync paces the frames evenly, and a slower panel uses less power), else
-// on the fastest it divides. `limit_60fps`: no rate above the 60-ish one ([video] limit_60fps). Then the lowest rate with
+// over, and every whole fraction of one (120 / 2 = 60) of 55 and over, the costliest first; each rate on the fastest
+// refresh it divides (a late frame then costs a shorter wait for the next refresh). `limit_60fps`: no rate above the 60-ish one ([video] limit_60fps). Then the lowest rate with
 // each of `scales` (the dynamic resolution's limits, highest first; empty: none). Never empty.
 std::vector<ThermalStep> thermal_ladder(std::vector<float> refresh_rates, float current_hz, bool limit_60fps, const std::vector<float>& scales);
 // The dynamic resolution's limits for a top of `max_scale`: 100%, 85%, 72% and 60% of it, those that stay over the
@@ -58,6 +57,9 @@ struct ThermalTuning {
     float keep_share = 0.92f;                      // a rate kept: this share of it on average
     float floor_keep_share = 0.95f;                // the lowest rate kept: this share of it, else a resolution step down
     int floor_windows = 2;                         // ...after this many windows in a row under it
+    float sudden_share = 0.65f;                    // a rate kept for sudden_kept_windows windows, then under this share
+    int sudden_kept_windows = 5;                   //   of it: the vendor's own throttling (a resolution step at once if
+    double oem_s = 180;                            //   the lowest rate is not kept either); no step up for oem_s
     double blocked_s = 120, blocked_max_s = 600;   // a rate not kept: not tried for this long
 };
 
@@ -115,6 +117,7 @@ private:
     double headroom_at_s_ = -1e9;
     double last_down_s_ = -1e9, last_up_s_ = -1e9, last_trouble_s_ = -1e9;
     double cool_since_s_ = -1;
+    double oem_until_s_ = -1; // a sudden fall of the frame rate: no step up until then
     float headroom_at_down_ = std::nanf(""); // the forecast at the last step down
     double up_wait_s_ = 60;
     bool probing_ = false; // the last change was a step up, not yet held for probe_s
@@ -122,6 +125,7 @@ private:
     double win_start_s_ = -1, win_time_ms_ = 0;
     int win_frames_ = 0;
     int slow_windows_ = 0; // windows in a row under the lowest rate
+    int kept_windows_ = 0; // windows in a row that kept the rate of a step above the lowest
     // A rate not kept: steps at or above it blocked until a time.
     std::vector<double> blocked_until_s_;
     double blocked_for_s_ = 120;
