@@ -578,8 +578,11 @@ the whole picture when another pass can do its work on the way:
   On the Adreno 840 (Turnip has the extension, pipeline, primitive and attachment rates): with every tile coarse
   (`GT3R_VRS_THRESHOLD=64`) the upscaler goes from 1.2 to 0.6 ms and the sharpening from 0.29 to 0.17, so the rate
   works; but in a race few tiles are flat enough to keep the picture indiscernible, and the tiles' drawing costs about
-  what they save: Tsukuba the same (2.74 against 2.73 ms for the passes at the picture's size), Route 5 at night 0.13 ms
-  slower with 32-pixel tiles (0.28 with 16). Hence off by default; to be tried on the phones (Qualcomm's driver, a
+  what they save: on the build of December 16 Tsukuba the same (2.74 against 2.73 ms for the passes at the picture's
+  size), Route 5 at night 0.13 ms slower with 32-pixel tiles (0.28 with 16); on the merged branch (98d7954, three
+  alternated runs each) Tsukuba 2.30 against 2.41-2.51 ms (about 5% less: upscaler 1.04-1.09 to 0.93, composite 0.68-0.70
+  to 0.61), Route 5 2.65 against 2.46 ms (8% more: few flat tiles at night, the tiles' cost stays). The blur in the
+  composite on the merged branch: Tsukuba 2.32 against 2.41-2.51, Route 5 2.39 against 2.46. Hence off by default; to be tried on the phones (Qualcomm's driver, a
   Mali) where these passes cost several times more. Pictures (threshold 2): mean 0.04-0.5 levels, 0.2-5.6% of the
   pixels more than 2 levels apart, at most 16 pixels in 2.6 million more than 8 (thin wires against the sky), the
   same motion between frames; threshold 4 showed more (508 pixels over 8 in the rain).
