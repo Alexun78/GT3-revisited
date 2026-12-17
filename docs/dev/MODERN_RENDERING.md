@@ -440,6 +440,7 @@ refresh left at its fastest), `thermal_warm`, `thermal_hot`, `thermal_cool` (the
 |---|---|
 | `GT3R_GBUF_MERGED=1`, `GT3R_GBUF_SEPARATE=1` | The G-buffer in the scene's pass, or in its own pass |
 | `GT3R_ENV_CUBE_FACES=1` | The reflection cube drawn a face a pass |
+| `GT3R_SCENE_DEPTH_STORE=always` | The scene pass's depth and stencil stored whenever a car with showroom rims is drawn, not only when their mask reads them (measuring the store's cost) |
 | `GT4R_CINEMA=<tiers><flags>` | Gran Turismo 4: tiers `1`..`4` or `all`, and `nobloom`, `notonemap`, `noadapt`, `nogtao`, `nomblur`, `nodof`, `nopbr`, `noshadows`, `nolights`, `novol`, `nossgi`, `noglare`, `nospray`, `rt0`..`rt3` (measuring what a pass costs) |
 | `GT4R_RT=off|shadows|standard|full` | Gran Turismo 4: the ray tracing mode |
 | `GT3R_GPU_TIMING=1`, `GT3R_GPU_TIMING_FRAMES=<n>` | The GPU's time in each pass, logged every n frames (300); see below |
@@ -571,7 +572,7 @@ stencil are stored only when the mask will read them (or a second pass, or the G
 store was each tile's samples written to memory, and the next tile waited for it.
 
 Pad 4, 2412 x 1080, MSAA 4x, mean of two runs: Tsukuba 2.54 -> 2.14 ms (-16%), Special Stage Route 5 2.80 -> 2.49 ms
-(-11%). The pictures are the same bit for bit (Tsukuba frames 920, 1000, 1100, 1250 and 1500, Route 5 frame 1500, on
+(-11%); `GT3R_SCENE_DEPTH_STORE=always` stores them as before, to compare on a device. The pictures are the same bit for bit (Tsukuba frames 920, 1000, 1100, 1250 and 1500, Route 5 frame 1500, on
 the tablet; and on the PC). On phones, whose tiles are smaller and memory slower, the saving should be larger.
 
 ## Work in progress

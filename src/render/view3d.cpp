@@ -981,7 +981,12 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
     gather_visible(view, proj, eye, items, opt, Items::Early, nullptr);
     vis_gathered_ = true;
     spin_px_ = 0;
-    const bool mask_reads_depth = spin_mask && spin_filter_wanted();
+    // (GT3R_SCENE_DEPTH_STORE=always: stored whenever the rims' mask might be drawn, as before, to compare on a device.)
+    static const bool store_always = [] {
+        const char* e = SDL_getenv("GT3R_SCENE_DEPTH_STORE");
+        return e && std::strcmp(e, "always") == 0;
+    }();
+    const bool mask_reads_depth = spin_mask && (store_always || spin_filter_wanted());
     SDL_GPUDepthStencilTargetInfo dt{};
     dt.texture = pass_depth_;
     dt.clear_depth = kFarDepth;
