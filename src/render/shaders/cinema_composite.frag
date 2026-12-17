@@ -11,11 +11,19 @@ layout(set = 2, binding = 2) uniform sampler2D u_gi;    // blurred SSGI indirect
 layout(set = 2, binding = 3) uniform sampler2D u_bloom; // bloom (black when off)
 layout(set = 2, binding = 4) uniform sampler2D u_spray;   // volumetric spray transmittance in .a (1.0 when clear/off)
 layout(set = 2, binding = 5) uniform sampler2D u_autoexp; // 1x1 auto-exposure state (.z = gain, 1.0 when off)
+#ifdef MBLUR
+// MBLUR: the motion blur's composite (cinema_mblur_comp.frag) done here, on the picture as it is read, instead of in a
+// pass of its own that read and wrote the whole picture once more (CinemaPass::mblur_fused).
+layout(set = 2, binding = 6) uniform sampler2D u_blur;       // the half-resolution blur: rgb, a its share
+layout(set = 2, binding = 7) uniform sampler2D u_half_depth; // the scene's half-size R32F linear depth (nearest)
+layout(set = 2, binding = 8) uniform sampler2D u_depth;      // the scene's reversed-Z depth (nearest)
+#endif
 
 layout(set = 3, binding = 0) uniform CompositeUniforms {
     vec4 weights; // x: ambient occlusion, y: SSGI, z: bloom, w: tone mapping
     vec4 params;  // x: 1 = tier3 (HDR lights in the scene), y: exposure (from the course's post grade), z: > 1 an HDR
                   // output (GpuContext::hdr_output) with this headroom over SDR white (linear out), else SDR, w: 0
+    vec4 mblur;   // MBLUR: x: proj[2][2], y: proj[2][3], zw: the picture's size
 } u;
 
 vec3 lin_to_srgb(vec3 c) {
@@ -173,8 +181,47 @@ vec3 tonemap_ictcp_sdr(vec3 hdr_rec709) {
     return clamp(kRec2020ToRec709 * out2020, vec3(0.0), vec3(1.0));
 }
 
+#ifdef MBLUR
+// cinema_mblur_comp.frag's blend, as its pipeline's blending did it (the blur over the picture by its share); the picture
+// as it is where nothing blurs or where none of the four blur texels lies at this pixel's depth.
+vec3 motion_blur(vec3 picture) {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    ivec2 hs = textureSize(u_blur, 0);
+    vec2 out_size = u.mblur.zw;
+    vec2 st = (vec2(p) + 0.5) * vec2(hs) / out_size - 0.5;
+    vec2 inv_hs = 1.0 / vec2(hs);
+    ivec2 b = ivec2(floor(st));
+    vec2 f = st - vec2(b);
+    ivec2 last = hs - 1;
+    ivec2 q[4] = ivec2[4](clamp(b, ivec2(0), last), clamp(b + ivec2(1, 0), ivec2(0), last),
+                          clamp(b + ivec2(0, 1), ivec2(0), last), clamp(b + ivec2(1, 1), ivec2(0), last));
+    vec4 t[4] = vec4[4](texelFetch(u_blur, q[0], 0), texelFetch(u_blur, q[1], 0), texelFetch(u_blur, q[2], 0),
+                        texelFetch(u_blur, q[3], 0));
+    if (max(max(t[0].a, t[1].a), max(t[2].a, t[3].a)) < 1.0 / 512.0) return picture;
+    float z = texture(u_depth, (vec2(p) + 0.5) / out_size).r;
+    float cd = z <= 1e-7 ? 10000.0 : u.mblur.y / max(z + u.mblur.x, 1e-7);
+    float bw[4] = float[4]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    float inv_range = 1.0 / max(0.12 * cd, 0.15);
+    vec4 acc = vec4(0.0);
+    float wsum = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        float dd = (texture(u_half_depth, (vec2(q[i]) + 0.5) * inv_hs).r - cd) * inv_range;
+        float w = bw[i] * exp(-dd * dd);
+        acc += t[i] * w;
+        wsum += w;
+    }
+    if (wsum < 0.05) return picture;
+    vec4 bl = acc / wsum;
+    float a = clamp(bl.a, 0.0, 1.0);
+    return bl.rgb * a + picture * (1.0 - a);
+}
+#endif
+
 void main() {
     vec4 base = texture(u_hdr, v_uv);
+#ifdef MBLUR
+    base.rgb = motion_blur(base.rgb);
+#endif
     vec3 hdr = max(base.rgb, vec3(0.0));
 
     // Ambient occlusion, multi-bounce, faded where the spray hides the surface (its transmittance).

@@ -110,7 +110,8 @@ if(NOT SDL3_FOUND)
     list(APPEND _sdl_patches sdl-gt3r-vulkan-interop.patch)
   endif()
   if(GT3R_VULKAN_EXT)
-    list(APPEND _sdl_patches ../../android/sdl-pipeline-cache.patch sdl-gt3r-descriptors.patch sdl-gt3r-ray-query.patch)
+    list(APPEND _sdl_patches ../../android/sdl-pipeline-cache.patch sdl-gt3r-descriptors.patch sdl-gt3r-ray-query.patch
+       sdl-gt3r-shading-rate.patch)
   endif()
   set(GT3R_SDL_PATCH PATCH_COMMAND)
   foreach(_sdl_patch IN LISTS _sdl_patches) # (a command each: PATCHES' own semicolons wouldn't survive here)
@@ -265,6 +266,17 @@ if(GT3R_VULKAN_EXT)
     get_filename_component(_rt_hw_cpp ${CMAKE_CURRENT_LIST_DIR}/../src/render/rt_hw.cpp ABSOLUTE)
   endif()
   set_source_files_properties(${_rt_hw_cpp} PROPERTIES COMPILE_DEFINITIONS GT3R_VULKAN_EXT=1
+                              INCLUDE_DIRECTORIES "${sdl3_SOURCE_DIR}/src/video/khronos")
+endif()
+# The fragment shading rate per pipeline (render/shading_rate.h, GT3R_VRS) where SDL is built with
+# sdl-gt3r-shading-rate.patch: GT3R_VULKAN_EXT builds and the Android builds (android/fetch-sdl.sh applies it).
+if((GT3R_VULKAN_EXT OR ANDROID) AND NOT GT3R_XR AND DEFINED sdl3_SOURCE_DIR)
+  if(DEFINED GT3R_DIR)
+    set(_shading_rate_cpp ${GT3R_DIR}/src/render/shading_rate.cpp)
+  else()
+    get_filename_component(_shading_rate_cpp ${CMAKE_CURRENT_LIST_DIR}/../src/render/shading_rate.cpp ABSOLUTE)
+  endif()
+  set_source_files_properties(${_shading_rate_cpp} PROPERTIES COMPILE_DEFINITIONS GT3R_SHADING_RATE=1
                               INCLUDE_DIRECTORIES "${sdl3_SOURCE_DIR}/src/video/khronos")
 endif()
 # The GPU's time per pass (render/gpu_timing.h, GT3R_GPU_TIMING=1) wherever SDL is built from source with

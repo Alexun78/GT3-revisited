@@ -14,6 +14,12 @@ layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_color;
 
 layout(set = 2, binding = 0) uniform HP sampler2D u_src;
+#ifdef MBLUR
+// MBLUR: the picture before the motion blur's composite, which cinema_composite.frag does itself
+// (CinemaPass::mblur_fused): the first pass lays the half-resolution blur over its taps by its share, as that composite
+// would have (without its depth test, which the bloom's spread hides).
+layout(set = 2, binding = 1) uniform HP sampler2D u_blur;
+#endif
 
 layout(set = 3, binding = 0) uniform BloomDownUniforms {
     vec4 texel;  // xy: src texel size (1/src_w, 1/src_h), z: 1 = linear HDR input, w: 1 = no Karis average (tier3)
@@ -55,6 +61,10 @@ HP float karis_w(HP vec3 c) {
 HP vec3 sample_src(vec2 uv) {
     vec2 c = clamp(uv, vec2(0.5) * u.texel.xy, vec2(1.0) - vec2(0.5) * u.texel.xy);
     HP vec3 col = texture(u_src, c).rgb;
+#ifdef MBLUR
+    HP vec4 bl = texture(u_blur, c);
+    col = mix(col, bl.rgb, clamp(bl.a, 0.0, 1.0));
+#endif
     return u.params.x < 0.5 ? prefilter(col) : col;
 }
 

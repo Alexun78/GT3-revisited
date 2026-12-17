@@ -16,6 +16,7 @@
 
 #include <SDL3/SDL_gpu.h>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <span>
 #include <vector>
@@ -214,6 +215,15 @@ struct CinemaPipelines {
     SDL_GPUShader* fs_bloom_down_ = nullptr;
     SDL_GPUShader* fs_bloom_up_ = nullptr;
     SDL_GPUShader* fs_composite_ = nullptr;
+    // The motion blur's composite done in the composite, the bloom's first pass laying the blur over its taps
+    // (CinemaPass::mblur_fused).
+    SDL_GPUShader* fs_composite_mblur_ = nullptr;
+    SDL_GPUShader* fs_bloom_down_mblur_ = nullptr;
+    // The variable rate shading (render/shading_rate.h): the tiles' rates, and the passes drawn as tiles (with the
+    // motion blur's veto for the composite). Null where the device has no fragment shading rate.
+    SDL_GPUShader* fs_vrs_class_ = nullptr;
+    SDL_GPUShader* vs_tiles_ = nullptr;
+    SDL_GPUShader* vs_tiles_veto_ = nullptr;
     SDL_GPUShader* fs_half_prep_ = nullptr;
     SDL_GPUShader* fs_half_hdr_ = nullptr;
 
@@ -281,6 +291,15 @@ struct CinemaPipelines {
     SDL_GPUGraphicsPipeline* pipe_composite_ = nullptr;
     // The composite into an RGBA16F target for an HDR output (GpuContext::hdr_output; null otherwise or when it fails).
     SDL_GPUGraphicsPipeline* pipe_composite_hdr_ = nullptr;
+    SDL_GPUGraphicsPipeline* pipe_composite_mblur_ = nullptr;  // (null when either fails: the passes as before)
+    SDL_GPUGraphicsPipeline* pipe_bloom_down_mblur_ = nullptr;
+    // The variable rate shading: [0] at the full rate, [1] once per 2 x 2 pixels, each drawing the tiles of its rate.
+    SDL_GPUGraphicsPipeline* pipe_vrs_class_ = nullptr;
+    SDL_GPUGraphicsPipeline* pipe_taa_tiles_[2] = {};
+    SDL_GPUGraphicsPipeline* pipe_taau_tiles_[2] = {};
+    SDL_GPUGraphicsPipeline* pipe_rcas_tiles_[2] = {};
+    SDL_GPUGraphicsPipeline* pipe_composite_tiles_[2] = {};
+    SDL_GPUGraphicsPipeline* pipe_composite_mblur_tiles_[2] = {};
     SDL_GPUTextureFormat hdr_rgb_fmt_ = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT; // the HDR targets' (R11G11B10F where it renders)
     SDL_GPUTextureFormat dn_fmt_ = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;      // the normal/depth target's
 };
@@ -523,6 +542,26 @@ private:
     SDL_GPUTexture* mblur_tile_ = nullptr;   // tw x th RG16F: the longest motion in each 16x16 tile
     SDL_GPUTexture* mblur_half_ = nullptr;   // half the picture's size, RGBA16F: the blur, a its share
     SDL_GPUTexture* mblur_neigh_ = nullptr;  // tw x th RG16F: the longest of each tile's 3x3 neighbors
+
+    // The motion blur's composite done by the composite, not in a pass of its own that reads and writes the whole picture
+    // (cinema_composite.frag MBLUR): on a tile GPU that pass loaded and stored every tile of the picture, blurred or not.
+    // GT3R_MBLUR_FUSED=0 / 1 (default: on).
+    static bool mblur_fused();
+
+    // The variable rate shading (render/shading_rate.h): the tiles' frames to stay fine (R8, a texel a tile of the
+    // picture, this frame's and the last one's), and this frame's grid when the passes draw as tiles.
+    SDL_GPUTexture* vrs_class_[2] = {};
+    int vrs_w_ = 0, vrs_h_ = 0;    // the grid (tiles)
+    int vrs_last_ = 0;              // the last frame's in vrs_class_
+    bool vrs_valid_ = false;        // vrs_class_[vrs_last_] is the last frame's
+    bool vrs_frame_ = false;        // this frame's passes draw as tiles
+    // Draws a full-screen pass of w x h: as one triangle (`whole`), or, in a VRS frame with both tile pipelines, as its
+    // tiles at the full rate then at 2 x 2. `bind` binds the fragment samplers and pushes the fragment uniforms after
+    // each pipeline; `motion`, the motion blur's tiles for the composite's veto (vs_tiles_veto_).
+    void draw_full_screen(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, SDL_GPUGraphicsPipeline* whole,
+                          SDL_GPUGraphicsPipeline* const tiles[2], int w, int h, const std::function<void()>& bind,
+                          SDL_GPUTexture* motion = nullptr);
+    void release_vrs();
 
     SDL_GPUTexture* gi_raw_ = nullptr;  // half-res SSGI (hdr_rgb_fmt_)
     SDL_GPUTexture* gi_tmp_ = nullptr;  // half-res, blurred across

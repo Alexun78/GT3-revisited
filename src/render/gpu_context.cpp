@@ -7,6 +7,7 @@
 #include "render/gpu_timing.h"
 #include "render/rt_hw.h"
 #include "render/vulkan_driver.h"
+#include "render/shading_rate.h"
 #include "base/texel_hash.h"
 
 #include "base/flight_recorder.h"
@@ -146,6 +147,9 @@ bool GpuContext::open_sdl_gpu(SDL_Window* window, const GpuOptions& options) {
         // Vulkan 1.2 when DLSS asks for no version; SDL turns them on only where the device has them.
         const bool with_options = SDL_GetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER, nullptr) != nullptr;
         rt_hw::prepare_device(props);
+        // The fragment shading rate per pipeline (render/shading_rate.h, GT3R_VRS): asked for too, with Vulkan 1.2 when
+        // nothing else asks for a version.
+        shading_rate::prepare_device(props);
         const bool rt_options = !with_options && SDL_GetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER, nullptr);
         // Arm ASR's 16-bit shader arithmetic (render/asr.h, GT3R_ASR builds), taken out again if the device cannot have it.
         const bool asr_options = asr::prepare_device(props);
@@ -173,6 +177,7 @@ bool GpuContext::open_sdl_gpu(SDL_Window* window, const GpuOptions& options) {
     fsr::device_created(device_); // (AMD FSR: render/fsr.h, GT3R_FSR builds)
     asr::device_created(device_); // (Arm ASR: render/asr.h, GT3R_ASR builds)
     rt_hw::device_created(device_);
+    shading_rate::device_created(device_);
     if (!device_) {
         LOG_WARN("No SDL_GPU device: %s", SDL_GetError());
         return false;

@@ -27,7 +27,9 @@ fi
 # later, Immortalis), for the ray tracing passes (render/rt_hw.h; built in with GT3R_VULKAN_EXT), applied first as on
 # desktops; then a graphics pipeline of the same layout as the one before keeps its descriptor sets: less CPU a draw call,
 # which a phone's or a tablet's throttled CPU feels most (docs/dev/VULKAN_EXTENSIONS.md).
-for p in sdl-gt3r-vulkan-interop.patch sdl-gt3r-descriptors.patch sdl-gt3r-ray-query.patch; do
+# Last, a fragment shading rate set per pipeline (sdl-gt3r-shading-rate.patch, render/shading_rate.h: the post passes
+# shaded once per 2 x 2 pixels where the picture is flat).
+for p in sdl-gt3r-vulkan-interop.patch sdl-gt3r-descriptors.patch sdl-gt3r-ray-query.patch sdl-gt3r-shading-rate.patch; do
   if ! git -C third_party/SDL apply --reverse --check --ignore-whitespace "../../../cmake/patches/$p" 2>/dev/null; then
     git -C third_party/SDL apply --ignore-whitespace "../../../cmake/patches/$p"
   fi

@@ -101,6 +101,14 @@ CINEMA = [("cinema_quad_vert", "cinema_quad.vert", []),
           ("cinema_rcas_frag", "cinema_rcas.frag", []),
           ("cinema_bloom_down_frag", "cinema_bloom_down.frag", []), ("cinema_bloom_up_frag", "cinema_bloom_up.frag", []),
           ("cinema_composite_frag", "cinema_composite.frag", []),
+          # The motion blur's composite done in the composite (CinemaPass::mblur_fused), and the bloom's first pass
+          # laying the blur over the picture it reads.
+          ("cinema_composite_mblur_frag", "cinema_composite.frag", ["MBLUR"]),
+          ("cinema_bloom_down_mblur_frag", "cinema_bloom_down.frag", ["MBLUR"]),
+          ("cinema_bloom_down_mblur_half_frag", "cinema_bloom_down.frag", ["MBLUR", "HALF"]),
+          # The variable rate shading (render/shading_rate.h): the tiles' rates, and the passes drawn as tiles.
+          ("cinema_vrs_class_frag", "cinema_vrs_class.frag", []),
+          ("cinema_tiles_vert", "cinema_tiles.vert", []), ("cinema_tiles_veto_vert", "cinema_tiles.vert", ["VETO"]),
           ("cinema_spray_vert", "cinema_spray.vert", []), ("cinema_spray_frag", "cinema_spray.frag", []),
           ("cinema_spray_drop_frag", "cinema_spray_drop.frag", []),
           ("cinema_spray_comp_frag", "cinema_spray_comp.frag", []),
