@@ -529,6 +529,75 @@ A first run in a new data folder builds its pipelines while the race draws, so i
 run of the same build in the same data folder. In the chroot an occasional `--shot` picture comes out scrambled (the
 read-back, not the frame); run it again.
 
+### Tile memory and variable rate shading (December 17)
+
+Two ways to spend less of a tile GPU's bandwidth and shading on the Full passes, each with a switch, measured on the
+OnePlus Pad 4 (Adreno 840, Turnip, 2412 x 1080 window, 3D at 83%, MSAA 2x, upscaling performance, 6 cars, frames 1200
+to 1500) by alternating the builds three times in one session; pictures compared on the PC (2400 x 1080, render scale
+1.0, upscaling performance) with a build of the branch before the change. During these runs the tablet's GPU was busy
+100% of the time even between runs (`/sys/class/kgsl/kgsl-3d0/gpubusy`), so its clock was not the one of the profile
+above: compare within the table, not with it.
+
+**What SDL_GPU allows.** The passes' load and store operations were already right (every full-screen pass `DONT_CARE`
+in, the scene's samples resolved in tile memory, its depth stored only when read). Keeping the G-buffer in tile memory
+for the lighting (subpasses with input attachments, `VK_KHR_dynamic_rendering_local_read`,
+`VK_EXT_rasterization_order_attachment_access`; Turnip has all three) would need SDL to make its render passes another
+way: SDL_GPU has one subpass per render pass and no input attachments, and the lighting reads the depth as a texture,
+which Vulkan forbids while it is the pass's attachment. Transient (lazily allocated) attachments would save memory,
+not time: the MSAA targets are never written out already. What can be done is to stop a pass from reading and writing
+the whole picture when another pass can do its work on the way:
+
+* **The motion blur's composite in the composite** (`cinema_composite.frag` MBLUR, `CinemaPass::mblur_fused`,
+  `GT3R_MBLUR_FUSED=0` / `1`, on by default on phones and tablets: on the RTX 2000 Ada it saved nothing measurable). The blur's own composite loaded and stored every tile of
+  the picture (R11G11B10 at the picture's size) to blend the blur over it, even where nothing blurs; the composite now
+  blends it as it reads the picture. The bloom's first pass, which read the blurred picture, lays the half-size blur
+  over its five taps (without the depth test, which the bloom's spread hides); the auto exposure meters the picture
+  before the blur (the blur keeps its mean). With an HDR output's composite the separate pass stays.
+
+  | Pass (ms) | Tsukuba before | Tsukuba fused | Route 5 before | Route 5 fused |
+  |---|---|---|---|---|
+  | Motion blur composite | 0.20-0.22 | - | 0.24 | - |
+  | Bloom down | 0.27 | 0.31 | 0.29 | 0.33 |
+  | Composite | 0.68-0.79 | 0.76-0.86 | 0.77 | 0.89 |
+  | The six passes at the picture's size | 2.41-2.76 | 2.33-2.63 | 2.78-2.83 | 2.71-2.72 |
+
+  0.06 to 0.10 ms a frame on the Adreno 840, where the R11G11B10 picture is cheap to move; more is expected on a Mali
+  (no compression of the blended picture, the passes at the picture's size slower) and on a phone's slower memory. The
+  picture: at most 3 levels of 255 from before (mean 0.2-0.3, no pixel more than 8 levels apart), the blend no longer
+  rounded to R11G11B10 in between; motion between frames 699 and 700 the same (9.40 against 9.39 on Tsukuba).
+* **Variable rate shading** (`render/shading_rate.*`, `cmake/patches/sdl-gt3r-shading-rate.patch`, `GT3R_VRS=1`, off by
+  default). SDL is asked for `VK_KHR_fragment_shading_rate` (Vulkan 1.2) and creates a pipeline with a fixed fragment
+  size from two properties; the temporal pass (TAA or upscaler), the sharpening and the composite then draw as tiles of
+  32 pixels (`cinema_tiles.vert`, `GT3R_VRS_TILE`), each tile drawn by the pipeline at the full rate or by the one at
+  2 x 2. A tile is coarse where `cinema_vrs_class.frag` found the scene's picture flat: no tone-mapped step between
+  neighbouring pixels above 2 levels a picture pixel (`GT3R_VRS_THRESHOLD`), in this frame and the 8 before it (details
+  finer than the scene's pixels show in some jittered frames only); the composite keeps the full rate where the motion
+  blur's tiles move (its streaks may reach a flat tile) and with the depth of field. The classification takes 0.07 ms
+  (two passes: per 2 x 2 scene pixels, then per tile; one pass looping over a tile took 0.8 ms, the GPU mostly idle).
+
+  On the Adreno 840 (Turnip has the extension, pipeline, primitive and attachment rates): with every tile coarse
+  (`GT3R_VRS_THRESHOLD=64`) the upscaler goes from 1.2 to 0.6 ms and the sharpening from 0.29 to 0.17, so the rate
+  works; but in a race few tiles are flat enough to keep the picture indiscernible, and the tiles' drawing costs about
+  what they save: on the build of December 16 Tsukuba the same (2.74 against 2.73 ms for the passes at the picture's
+  size), Route 5 at night 0.13 ms slower with 32-pixel tiles (0.28 with 16); on the merged branch (98d7954, three
+  alternated runs each) Tsukuba 2.30 against 2.41-2.51 ms (about 5% less: upscaler 1.04-1.09 to 0.93, composite 0.68-0.70
+  to 0.61), Route 5 2.65 against 2.46 ms (8% more: few flat tiles at night, the tiles' cost stays). The blur in the
+  composite on the merged branch: Tsukuba 2.32 against 2.41-2.51, Route 5 2.39 against 2.46. Hence off by default; to be tried on the phones (Qualcomm's driver, a
+  Mali) where these passes cost several times more. Pictures (threshold 2): mean 0.04-0.5 levels, 0.2-5.6% of the
+  pixels more than 2 levels apart, at most 16 pixels in 2.6 million more than 8 (thin wires against the sky), the
+  same motion between frames; threshold 4 showed more (508 pixels over 8 in the rain).
+
+Side by side (before, the blur in the composite, VRS at 2 x 2; under each a crop where VRS differs most):
+`captures/tuile/still-tsukuba.png` (on the grid), `motion-tsukuba.png`, `motion-route5.png`,
+`motion-tsukuba_wet.png` (frame 700 of a race).
+
+| Environment | Effect |
+|---|---|
+| `GT3R_MBLUR_FUSED=0` / `1` | The motion blur's composite in a pass of its own / in the composite (default: in the composite on phones and tablets) |
+| `GT3R_VRS=1` | Variable rate shading where the device has `VK_KHR_fragment_shading_rate` (the log says `Variable rate shading: on ...`) |
+| `GT3R_VRS_THRESHOLD=<levels>` | A tile's largest step for 2 x 2 shading (default 2) |
+| `GT3R_VRS_TILE=<pixels>` | The tiles' size (8 to 64, default 32) |
+
 ## The Original look's scene pass on a tile GPU (Adreno)
 
 ### Where the time goes
