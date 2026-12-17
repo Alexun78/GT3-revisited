@@ -456,7 +456,7 @@ bool GpuContext::init(SDL_Window* window, const GpuOptions& options) {
     vs_copy_ = make_shader(Stage::CopyVertex);
     fs_copy_ = make_shader(Stage::CopyFragment);
     if (!gles_) fs_half_ = make_shader(Stage::HalfFragment);
-    if (!gles_) {
+    if (!gles_ && options.gbuffer_shaders) {
         // (vertex: VertexUniforms, VertexLighting, GbufVertexUniforms; fragment: their own and GbufFragUniforms)
         const ShaderCode vs[4] = {GT3R_SHADER_CODE(model_vert_gbuf), GT3R_SHADER_CODE(model_vert_fast_gbuf),
                                   GT3R_SHADER_CODE(model_clip_vert_gbuf), GT3R_SHADER_CODE(model_vert_copy_gbuf)};
@@ -470,9 +470,10 @@ bool GpuContext::init(SDL_Window* window, const GpuOptions& options) {
         for (int i = 0; i < 9; ++i) all = (gbuf_fs_[i] = create_shader(fs[i], false, i >= 3 && i <= 6 ? 1 : 3, 2)) && all;
         if (!all) {
             LOG_WARN("3D renderer: no G-buffer shader variants; the lighting passes draw the scene again");
-            for (SDL_GPUShader*& s : gbuf_vs_) s = s ? (SDL_ReleaseGPUShader(device_, s), nullptr) : nullptr;
-            for (SDL_GPUShader*& s : gbuf_fs_) s = s ? (SDL_ReleaseGPUShader(device_, s), nullptr) : nullptr;
+            release_gbuffer_shaders();
         }
+    } else if (!gles_) {
+        LOG_INFO("3D renderer: no G-buffer shader variants (a light profile)");
     }
 
     stencil_ = stencil_supported_ = false;
@@ -1280,6 +1281,11 @@ std::vector<PipelineKey> warm_keys() {
 }
 
 } // namespace
+
+void GpuContext::release_gbuffer_shaders() {
+    for (SDL_GPUShader*& s : gbuf_vs_) s = s ? (SDL_ReleaseGPUShader(device_, s), nullptr) : nullptr;
+    for (SDL_GPUShader*& s : gbuf_fs_) s = s ? (SDL_ReleaseGPUShader(device_, s), nullptr) : nullptr;
+}
 
 void GpuContext::warm_pipelines() {
     if (gles_) return;
