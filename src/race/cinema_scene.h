@@ -26,7 +26,8 @@ namespace gt3r::race {
 // tire_spray = original | volumetric (all default off/original).
 // HDR & bloom: tier1. Full: tiers 1 to 3 (with the motion blur). Ray tracing: compute BVH passes on top of Full.
 // Volumetric: tier4.
-// With Full, motion_blur = off | light | full (default light) and temporal_aa = on | off (default on); with the temporal
+// With Full, motion_blur = off | light | full (default light) and temporal_aa = on | off (default on; on whatever it says
+// with the built-in upscaling, which rebuilds the picture with it); with the temporal
 // anti-aliasing, upscaling = off | quality | balanced | performance | ultra_performance (default off: upscale_share) and
 // upscaler = temporal | dlss | dlaa | fsr (default temporal): the game's own upscaler, or NVIDIA DLSS (render/dlss.h's
 // Setting; with upscaling off, DLAA) or AMD FSR 3.1 (render/fsr.h's; with upscaling off, native AA) in its place where

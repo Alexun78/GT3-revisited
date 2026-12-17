@@ -206,6 +206,10 @@ struct GpuOptions {
     int hdr_output = 0; // 0 off, 1 auto, 2 on
     float hdr_peak_nits = 0; // the display's peak, 0: as the display reports it
     float hdr_ui_nits = 0;   // SDR white (menus, the picture's 1.0), 0: as the display reports it
+    // The G-buffer variants of the scene's shaders (gbuffer_shaders()), made with the others. Off (a light profile on a
+    // modest device, the lighting passes not wanted): not made, less memory and a quicker start; the lighting passes,
+    // when they are turned on after all, draw the scene again as they do without them.
+    bool gbuffer_shaders = true;
 };
 
 class Uploader;
@@ -326,6 +330,8 @@ public:
     // created (not OpenGL ES). The G-buffer's normal target's format (R10G10B10A2 where the device renders to it and
     // samples it, else RGBA16F; CinemaPass's too), its velocity's and its albedo's.
     bool gbuffer_shaders() const { return gbuf_vs_[0] != nullptr; }
+    // Lets them go (GpuOptions::gbuffer_shaders off, decided after the start): before the pipelines are warmed or built.
+    void release_gbuffer_shaders();
     // Arm's Mali and Immortalis GPUs run half precision (mediump, SPIR-V RelaxedPrecision) at twice the rate and with half
     // the registers; CinemaPass then takes the half-precision builds of its passes at the picture's size (the upscaler,
     // the sharpening, the bloom, the motion blur's gather and composite). Elsewhere the full-precision ones (other drivers
