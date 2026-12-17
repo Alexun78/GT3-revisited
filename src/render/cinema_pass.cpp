@@ -22,6 +22,7 @@
 #include "render/shaders/generated/cinema_bloom_down_mblur_frag.h"
 #include "render/shaders/generated/cinema_bloom_down_mblur_half_frag.h"
 #include "render/shaders/generated/cinema_vrs_class_frag.h"
+#include "render/shaders/generated/cinema_vrs_step_frag.h"
 #include "render/shaders/generated/cinema_tiles_vert.h"
 #include "render/shaders/generated/cinema_tiles_veto_vert.h"
 #include "render/shaders/generated/cinema_dof_frag.h"
@@ -545,7 +546,8 @@ void CinemaPass::release_vrs() {
     SDL_GPUDevice* dev = ctx_.device();
     for (SDL_GPUTexture*& t : vrs_class_)
         if (t && dev) SDL_ReleaseGPUTexture(dev, t), t = nullptr;
-    vrs_w_ = vrs_h_ = 0;
+    if (vrs_step_ && dev) SDL_ReleaseGPUTexture(dev, vrs_step_), vrs_step_ = nullptr;
+    vrs_w_ = vrs_h_ = vrs_sw_ = vrs_sh_ = 0;
     vrs_valid_ = vrs_frame_ = false;
 }
 
@@ -606,7 +608,7 @@ void CinemaPipelines::release(SDL_GPUDevice* dev) {
     relp(pipe_half_prep_), relp(pipe_half_hdr_);
     relp(pipe_dof_), relp(pipe_dof_comp_), relp(pipe_dof_coc_), relp(pipe_mblur_tile_), relp(pipe_mblur_half_), relp(pipe_mblur_comp_), relp(pipe_taa_), relp(pipe_taau_), relp(pipe_rcas_), relp(pipe_dlss_mv_);
     relp(pipe_bloom_down_), relp(pipe_bloom_up_), relp(pipe_composite_), relp(pipe_composite_hdr_);
-    relp(pipe_composite_mblur_), relp(pipe_bloom_down_mblur_), relp(pipe_vrs_class_);
+    relp(pipe_composite_mblur_), relp(pipe_bloom_down_mblur_), relp(pipe_vrs_step_), relp(pipe_vrs_class_);
     for (int i = 0; i < 2; ++i) {
         relp(pipe_taa_tiles_[i]), relp(pipe_taau_tiles_[i]), relp(pipe_rcas_tiles_[i]), relp(pipe_composite_tiles_[i]);
         relp(pipe_composite_mblur_tiles_[i]);
@@ -622,7 +624,7 @@ void CinemaPipelines::release(SDL_GPUDevice* dev) {
     rels(fs_half_prep_), rels(fs_half_hdr_);
     rels(fs_dof_), rels(fs_mblur_tile_), rels(fs_mblur_half_), rels(fs_mblur_comp_), rels(fs_taa_), rels(fs_taau_), rels(fs_rcas_), rels(fs_dlss_mv_);
     rels(fs_bloom_down_), rels(fs_bloom_up_), rels(fs_composite_);
-    rels(fs_composite_mblur_), rels(fs_bloom_down_mblur_), rels(fs_vrs_class_), rels(vs_tiles_), rels(vs_tiles_veto_);
+    rels(fs_composite_mblur_), rels(fs_bloom_down_mblur_), rels(fs_vrs_step_), rels(fs_vrs_class_), rels(vs_tiles_), rels(vs_tiles_veto_);
 }
 
 bool CinemaPass::ensure_rt_pipelines() {
@@ -737,6 +739,7 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
     fs_bloom_down_mblur_ = ctx.create_shader(half ? GT3R_SHADER_CODE(cinema_bloom_down_mblur_half_frag)
                                                   : GT3R_SHADER_CODE(cinema_bloom_down_mblur_frag), false, 2, 1);
     if (shading_rate::available()) {
+        fs_vrs_step_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_vrs_step_frag), false, 2, 1);
         fs_vrs_class_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_vrs_class_frag), false, 2, 1);
         vs_tiles_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_tiles_vert), true, 1, 1);
         vs_tiles_veto_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_tiles_veto_vert), true, 2, 1);
@@ -1124,12 +1127,13 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
     }
     // The variable rate shading's: each pass at the full rate and at 2 x 2, as tiles. Any one missing: none (the passes as
     // before).
-    if (fs_vrs_class_ && vs_tiles_ && vs_tiles_veto_) {
-        const SDL_GPUTextureFormat r8 = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
+    if (fs_vrs_step_ && fs_vrs_class_ && vs_tiles_ && vs_tiles_veto_) {
+        const SDL_GPUTextureFormat r8 = SDL_GPU_TEXTUREFORMAT_R8_UNORM, r16f = SDL_GPU_TEXTUREFORMAT_R16_FLOAT;
+        pipe_vrs_step_ = make_rate_pipe(dev, vs_quad_, fs_vrs_step_, &r16f, 1, 1);
         pipe_vrs_class_ = make_rate_pipe(dev, vs_quad_, fs_vrs_class_, &r8, 1, 1);
         const SDL_GPUTextureFormat taa_fmts[2] = {kHdrRgb, kHdr};
         const bool hist_only = ctx.half_precision_passes();
-        bool all = pipe_vrs_class_ != nullptr;
+        bool all = pipe_vrs_step_ && pipe_vrs_class_;
         for (int r = 0; r < 2; ++r) {
             const int rate = r ? 2 : 1;
             pipe_taa_tiles_[r] = make_rate_pipe(dev, vs_tiles_, fs_taa_, taa_fmts, 2, rate);
@@ -1146,7 +1150,7 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
             auto relp = [dev](SDL_GPUGraphicsPipeline*& p) {
                 if (p) SDL_ReleaseGPUGraphicsPipeline(dev, p), p = nullptr;
             };
-            relp(pipe_vrs_class_);
+            relp(pipe_vrs_step_), relp(pipe_vrs_class_);
             for (int r = 0; r < 2; ++r) {
                 relp(pipe_taa_tiles_[r]), relp(pipe_taau_tiles_[r]), relp(pipe_rcas_tiles_[r]), relp(pipe_composite_tiles_[r]);
                 relp(pipe_composite_mblur_tiles_[r]);
@@ -3594,20 +3598,38 @@ bool CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SD
     // picture as the temporal anti-aliasing or the upscaler is about to read it: a texel a tile of the picture, the
     // frames it stays at the full rate (cinema_vrs_class.frag); the passes then draw as tiles (draw_full_screen).
     vrs_frame_ = false;
-    if (pipe_vrs_class_ && !dlss_done && do_taa && aux_vm_ && depth_src_ &&
+    if (pipe_vrs_step_ && pipe_vrs_class_ && !dlss_done && do_taa && aux_vm_ && depth_src_ &&
         (rebuilt ? (hdr_out_[0] && hdr_out_[1] && taa_hist_[0] && taa_hist_[1]) : (taa_hist_[0] && taa_hist_[1]))) {
         const int fw = rebuilt ? out_w : pw, fh = rebuilt ? out_h : ph;
         const int t = shading_rate::tile_size();
         const int gw = (fw + t - 1) / t, gh = (fh + t - 1) / t;
-        if (gw != vrs_w_ || gh != vrs_h_ || !vrs_class_[0] || !vrs_class_[1]) {
+        const int sw = (pw + 1) / 2, sh = (ph + 1) / 2;
+        if (gw != vrs_w_ || gh != vrs_h_ || sw != vrs_sw_ || sh != vrs_sh_ || !vrs_class_[0] || !vrs_class_[1] || !vrs_step_) {
             release_vrs();
             const SDL_GPUTextureUsageFlags rt = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
             vrs_class_[0] = make_tex(ctx_.device(), SDL_GPU_TEXTUREFORMAT_R8_UNORM, rt, gw, gh);
             vrs_class_[1] = make_tex(ctx_.device(), SDL_GPU_TEXTUREFORMAT_R8_UNORM, rt, gw, gh);
-            vrs_w_ = gw, vrs_h_ = gh;
+            vrs_step_ = make_tex(ctx_.device(), SDL_GPU_TEXTUREFORMAT_R16_FLOAT, rt, sw, sh);
+            vrs_w_ = gw, vrs_h_ = gh, vrs_sw_ = sw, vrs_sh_ = sh;
         }
-        if (vrs_class_[0] && vrs_class_[1]) {
+        if (vrs_class_[0] && vrs_class_[1] && vrs_step_) {
             const int next = 1 - vrs_last_;
+            const float cu[8] = {float(t), float(pw) / float(fw), shading_rate::threshold() / 255.0f, 8.0f, // (hold: 8 frames)
+                                 vrs_valid_ && use_prev_vp ? 1.0f : 0.0f, 1.5f, 0.0f, 0.0f}; // (exposure guess: 1.5)
+            // The steps, a texel per 2 x 2 pixels of the scene, then the tiles from them.
+            SDL_GPUColorTargetInfo st{};
+            st.texture = vrs_step_;
+            st.load_op = SDL_GPU_LOADOP_DONT_CARE;
+            st.store_op = SDL_GPU_STOREOP_STORE;
+            st.cycle = true;
+            SDL_GPURenderPass* sp = SDL_BeginGPURenderPass(cmd, &st, 1, nullptr);
+            set_vp(sp, sw, sh);
+            SDL_BindGPUGraphicsPipeline(sp, pipe_vrs_step_);
+            const SDL_GPUTextureSamplerBinding sbs[2]{{cur_hdr, nearest_clamp_}, {dummy_black_, nearest_clamp_}};
+            SDL_BindGPUFragmentSamplers(sp, 0, sbs, 2);
+            SDL_PushGPUFragmentUniformData(cmd, 0, cu, sizeof(cu));
+            SDL_DrawGPUPrimitives(sp, 3, 1, 0, 0);
+            SDL_EndGPURenderPass(sp);
             SDL_GPUColorTargetInfo ct{};
             ct.texture = vrs_class_[next];
             ct.load_op = SDL_GPU_LOADOP_DONT_CARE;
@@ -3616,10 +3638,8 @@ bool CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SD
             SDL_GPURenderPass* p = SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr);
             set_vp(p, gw, gh);
             SDL_BindGPUGraphicsPipeline(p, pipe_vrs_class_);
-            const SDL_GPUTextureSamplerBinding tbs[2]{{cur_hdr, nearest_clamp_}, {vrs_class_[vrs_last_], nearest_clamp_}};
+            const SDL_GPUTextureSamplerBinding tbs[2]{{vrs_step_, nearest_clamp_}, {vrs_class_[vrs_last_], nearest_clamp_}};
             SDL_BindGPUFragmentSamplers(p, 0, tbs, 2);
-            const float cu[8] = {float(t), float(pw) / float(fw), shading_rate::threshold() / 255.0f, 8.0f, // (hold: 8 frames)
-                                 vrs_valid_ && use_prev_vp ? 1.0f : 0.0f, 1.5f, 0.0f, 0.0f}; // (exposure guess: 1.5)
             SDL_PushGPUFragmentUniformData(cmd, 0, cu, sizeof(cu));
             SDL_DrawGPUPrimitives(p, 3, 1, 0, 0);
             SDL_EndGPURenderPass(p);

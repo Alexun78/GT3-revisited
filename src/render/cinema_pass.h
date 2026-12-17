@@ -221,6 +221,7 @@ struct CinemaPipelines {
     SDL_GPUShader* fs_bloom_down_mblur_ = nullptr;
     // The variable rate shading (render/shading_rate.h): the tiles' rates, and the passes drawn as tiles (with the
     // motion blur's veto for the composite). Null where the device has no fragment shading rate.
+    SDL_GPUShader* fs_vrs_step_ = nullptr;
     SDL_GPUShader* fs_vrs_class_ = nullptr;
     SDL_GPUShader* vs_tiles_ = nullptr;
     SDL_GPUShader* vs_tiles_veto_ = nullptr;
@@ -294,6 +295,7 @@ struct CinemaPipelines {
     SDL_GPUGraphicsPipeline* pipe_composite_mblur_ = nullptr;  // (null when either fails: the passes as before)
     SDL_GPUGraphicsPipeline* pipe_bloom_down_mblur_ = nullptr;
     // The variable rate shading: [0] at the full rate, [1] once per 2 x 2 pixels, each drawing the tiles of its rate.
+    SDL_GPUGraphicsPipeline* pipe_vrs_step_ = nullptr;
     SDL_GPUGraphicsPipeline* pipe_vrs_class_ = nullptr;
     SDL_GPUGraphicsPipeline* pipe_taa_tiles_[2] = {};
     SDL_GPUGraphicsPipeline* pipe_taau_tiles_[2] = {};
@@ -551,7 +553,9 @@ private:
     // The variable rate shading (render/shading_rate.h): the tiles' frames to stay fine (R8, a texel a tile of the
     // picture, this frame's and the last one's), and this frame's grid when the passes draw as tiles.
     SDL_GPUTexture* vrs_class_[2] = {};
+    SDL_GPUTexture* vrs_step_ = nullptr; // R16F, a texel per 2 x 2 pixels of the scene: the largest tone-mapped step
     int vrs_w_ = 0, vrs_h_ = 0;    // the grid (tiles)
+    int vrs_sw_ = 0, vrs_sh_ = 0;  // vrs_step_'s size
     int vrs_last_ = 0;              // the last frame's in vrs_class_
     bool vrs_valid_ = false;        // vrs_class_[vrs_last_] is the last frame's
     bool vrs_frame_ = false;        // this frame's passes draw as tiles

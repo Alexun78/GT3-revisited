@@ -12,9 +12,9 @@
 // Other builds, devices without it, Metal and OpenGL ES: available() is false and the passes draw one full-screen
 // triangle as before.
 //
-// GT3R_VRS=0 / 1 turns it off / on (default: on on phones and tablets, off on desktops); with it off the device is made
-// exactly as before. GT3R_VRS_THRESHOLD (levels of 255, default 2) and GT3R_VRS_TILE (pixels, 8 to 64, default 16)
-// are for experiments.
+// Off by default: GT3R_VRS=1 turns it on (on an Adreno 840 the tiles' cost and what the coarse tiles save about cancel
+// out in a race, docs/dev/MODERN_RENDERING.md); off, the device is made exactly as before. GT3R_VRS_THRESHOLD (levels of
+// 255, default 2) and GT3R_VRS_TILE (pixels, 8 to 64, default 32) are for experiments.
 
 #include <SDL3/SDL_gpu.h>
 

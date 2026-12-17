@@ -1,7 +1,6 @@
 #include "render/shading_rate.h"
 
 #include "base/log.h"
-#include "platform/render_scale.h"
 
 #include <SDL3/SDL_stdinc.h>
 
@@ -26,12 +25,12 @@ namespace {
 bool g_device = false;
 const char* g_why = "not in this build";
 
-// GT3R_VRS: 0 off, 1 on; unset, phones and tablets only.
+// GT3R_VRS=1: on (off by default: on an Adreno 840 the tiles cost about what the coarse ones save, see
+// docs/dev/MODERN_RENDERING.md).
 bool wanted() {
     static const bool on = [] {
         const char* e = SDL_getenv("GT3R_VRS");
-        if (e && (*e == '0' || *e == '1')) return *e == '1';
-        return platform::is_mobile();
+        return e && *e == '1';
     }();
     return on;
 }
@@ -73,7 +72,7 @@ void device_created(SDL_GPUDevice* device) {
     g_device = false;
 #if GT3R_SHADING_RATE
     if (!wanted()) {
-        g_why = "off (GT3R_VRS=0, or a desktop without GT3R_VRS=1)";
+        g_why = "off (GT3R_VRS=1 turns it on)";
     } else if (!device) {
         g_why = "no device";
     } else if (std::strcmp(SDL_GetGPUDeviceDriver(device), "vulkan") != 0) {
@@ -99,7 +98,7 @@ void set_pipeline_rate(SDL_PropertiesID props, int w, int h) {
 int tile_size() {
     static const int t = [] {
         const char* e = SDL_getenv("GT3R_VRS_TILE");
-        const int v = e ? std::atoi(e) : 16;
+        const int v = e ? std::atoi(e) : 32;
         return std::clamp(v, 8, 64) & ~1;
     }();
     return t;
