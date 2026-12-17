@@ -971,13 +971,24 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
         gbuf_.inv_res[0] = sg.inv_res[0], gbuf_.inv_res[1] = sg.inv_res[1];
         gbuf_.view_up = sg.view_up, gbuf_.wet_road = sg.wet_road;
     }
+    // The scene pass's meshes, gathered before it begins: the spinning rims' rectangles then say whether their mask is
+    // drawn (spin_resolve, encode_spin_mask), the one reader of the pass's depth and stencil after it but the second pass.
+    // Where it is not, they are not written out: on a tile GPU that is the samples' depth and stencil stored from tile
+    // memory to the target at the end of every tile (measured on an Adreno 840 at 2412 x 1080 with MSAA 4x: 9% of the
+    // scene pass, which waits for each tile's store before it clears the next).
+    spin_rects_.clear();
+    spin_px_ = 0.5f * float(pw);
+    gather_visible(view, proj, eye, items, opt, Items::Early, nullptr);
+    vis_gathered_ = true;
+    spin_px_ = 0;
+    const bool mask_reads_depth = spin_mask && spin_filter_wanted();
     SDL_GPUDepthStencilTargetInfo dt{};
     dt.texture = pass_depth_;
     dt.clear_depth = kFarDepth;
     dt.load_op = SDL_GPU_LOADOP_CLEAR;
-    dt.store_op = (after_pass && after_depth) || spin_mask || gbuf_on ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
+    dt.store_op = (after_pass && after_depth) || mask_reads_depth || gbuf_on ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
     dt.stencil_load_op = ctx_.stencil() ? dt.load_op : SDL_GPU_LOADOP_DONT_CARE; // (the frame alpha's full bit: PipelineKey::stencil)
-    dt.stencil_store_op = ctx_.stencil() ? ((after_pass && after_depth) || spin_mask ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE)
+    dt.stencil_store_op = ctx_.stencil() ? ((after_pass && after_depth) || mask_reads_depth ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE)
                                          : SDL_GPU_STOREOP_DONT_CARE;
     dt.cycle = cycle && !opt.repeated;
     gpu_timing::mark(cmd, "before scene");
@@ -988,7 +999,6 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
     SDL_SetGPUViewport(pass, &used_viewport);
     SDL_SetGPUScissor(pass, &used_rect);
     frame_alpha_written_ = false;
-    spin_rects_.clear();
     spin_px_ = 0.5f * float(pw);
     encode(cmd, pass, view, proj, eye, items, opt, Items::Early);
     spin_px_ = 0;
@@ -1062,7 +1072,7 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
         }
         SDL_GPUDepthStencilTargetInfo hd = dt;
         hd.load_op = after_depth ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR;
-        hd.store_op = spin_mask ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
+        hd.store_op = mask_reads_depth ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
         hd.cycle = false;
         pass = SDL_BeginGPURenderPass(cmd, &ht, 1, flat ? nullptr : &hd);
         if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
@@ -2439,53 +2449,11 @@ bool View3D::blur_to(SDL_GPUTexture* src, int sw, int sh, SDL_GPUTexture* tmp, S
     return batch_cmd ? true : submit_draws(cmd);
 }
 
-void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Mat4& view, const Mat4& proj,
-                    const Vec3& eye, const std::vector<DrawItem>& items, const DrawOptions& opt, Items which,
-                    const std::vector<PrePlaced>* preplaced) {
+void View3D::gather_visible(const Mat4& view, const Mat4& proj, const Vec3& eye, const std::vector<DrawItem>& items,
+                            const DrawOptions& opt, Items which, const std::vector<PrePlaced>* preplaced) {
     const Mat4 view_proj = proj * view;
-    // Wireframe lines are pulled slightly towards the camera (to a larger depth) to avoid z-fighting.
-    Mat4 line_proj = proj;
-    for (int c = 0; c < 4; ++c) line_proj.at(2, c) += 1e-4f * proj.at(3, c);
-    const Mat4 line_view_proj = line_proj * view;
-
     float planes[6][4];
     frustum_planes(view_proj, planes);
-
-    Vec3 l = normalize(opt.light_dir);
-    FragmentUniforms fu{};
-    fu.light_dir[0] = l.x, fu.light_dir[1] = l.y, fu.light_dir[2] = l.z, fu.light_dir[3] = opt.ambient;
-    fu.camera_pos[0] = eye.x, fu.camera_pos[1] = eye.y, fu.camera_pos[2] = eye.z;
-    for (int i = 0; i < 4; ++i) fu.flat_color[i] = opt.wire_color[i];
-    for (int i = 0; i < 3; ++i) fu.fog_color[i] = opt.fog_color[i];
-    fu.fog_params[0] = opt.fog_start;
-    fu.fog_params[1] = 1.0f / std::max(opt.fog_end - opt.fog_start, 1e-3f);
-    fu.fog_params[2] = opt.fog_max;
-    fu.fog_params[3] = opt.fog_gt3 ? 1.0f : 0.0f;
-    for (int i = 0; i < 3; ++i) {
-        fu.light_ambient[i] = opt.light_ambient[i], fu.light_diffuse[i] = opt.light_diffuse[i];
-        fu.env_sky[i] = opt.env_sky[i], fu.env_horizon[i] = opt.env_horizon[i], fu.env_ground[i] = opt.env_ground[i];
-    }
-    for (int i = 0; i < 3; ++i) fu.light_specular[i] = opt.light_specular[i];
-    for (int k = 0; k < 3 && k < opt.fill_count; ++k) {
-        float* d = k == 0 ? fu.light2_dir : k == 1 ? fu.light3_dir : fu.light4_dir;
-        float* df = k == 0 ? fu.light2_diffuse : k == 1 ? fu.light3_diffuse : fu.light4_diffuse;
-        float* sp = k == 0 ? fu.light2_specular : k == 1 ? fu.light3_specular : fu.light4_specular;
-        for (int i = 0; i < 3; ++i) d[i] = opt.fill_dir[k][i], df[i] = opt.fill_diffuse[k][i], sp[i] = opt.fill_specular[k][i];
-        d[3] = 1;
-    }
-    fu.light_ambient[3] = opt.gt3_lighting ? 1.0f : 0.0f;
-    fu.env_sky[3] = opt.reflection_fresnel;
-    SDL_GPUTexture* env_tex = opt.env_cube ? opt.env_cube : placeholder_cube();
-    fu.env_ground[3] = opt.env_sphere ? 3.0f : opt.env_cube ? (opt.env_gt3_lookup ? 2.0f : 1.0f) : 0.0f;
-    SDL_GPUTextureSamplerBinding sphere_sb{opt.env_sphere ? opt.env_sphere : ctx_.white_texture(),
-                                           ctx_.sampler(true, true)};
-    fu.output[0] = opt.quantize_rgb5 ? 1.0f : 0.0f;
-    for (float& t : fu.tint) t = 1.0f;
-    // The view-dependent lookups' orientation (DrawOptions::reflection_view).
-    const Mat4& rview = opt.reflection_view ? *opt.reflection_view : view;
-    for (int i = 0; i < 4; ++i) fu.view_row0[i] = rview.at(0, i), fu.view_row1[i] = rview.at(1, i);
-
-    // Visibility: one entry per mesh that passes LOD selection and culling.
     auto& vis = vis_;
     vis.clear();
     stats_ = {};
@@ -2607,6 +2575,58 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
             }
         });
     }
+}
+
+void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Mat4& view, const Mat4& proj,
+                    const Vec3& eye, const std::vector<DrawItem>& items, const DrawOptions& opt, Items which,
+                    const std::vector<PrePlaced>* preplaced) {
+    const Mat4 view_proj = proj * view;
+    // Wireframe lines are pulled slightly towards the camera (to a larger depth) to avoid z-fighting.
+    Mat4 line_proj = proj;
+    for (int c = 0; c < 4; ++c) line_proj.at(2, c) += 1e-4f * proj.at(3, c);
+    const Mat4 line_view_proj = line_proj * view;
+
+    float planes[6][4];
+    frustum_planes(view_proj, planes);
+
+    Vec3 l = normalize(opt.light_dir);
+    FragmentUniforms fu{};
+    fu.light_dir[0] = l.x, fu.light_dir[1] = l.y, fu.light_dir[2] = l.z, fu.light_dir[3] = opt.ambient;
+    fu.camera_pos[0] = eye.x, fu.camera_pos[1] = eye.y, fu.camera_pos[2] = eye.z;
+    for (int i = 0; i < 4; ++i) fu.flat_color[i] = opt.wire_color[i];
+    for (int i = 0; i < 3; ++i) fu.fog_color[i] = opt.fog_color[i];
+    fu.fog_params[0] = opt.fog_start;
+    fu.fog_params[1] = 1.0f / std::max(opt.fog_end - opt.fog_start, 1e-3f);
+    fu.fog_params[2] = opt.fog_max;
+    fu.fog_params[3] = opt.fog_gt3 ? 1.0f : 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        fu.light_ambient[i] = opt.light_ambient[i], fu.light_diffuse[i] = opt.light_diffuse[i];
+        fu.env_sky[i] = opt.env_sky[i], fu.env_horizon[i] = opt.env_horizon[i], fu.env_ground[i] = opt.env_ground[i];
+    }
+    for (int i = 0; i < 3; ++i) fu.light_specular[i] = opt.light_specular[i];
+    for (int k = 0; k < 3 && k < opt.fill_count; ++k) {
+        float* d = k == 0 ? fu.light2_dir : k == 1 ? fu.light3_dir : fu.light4_dir;
+        float* df = k == 0 ? fu.light2_diffuse : k == 1 ? fu.light3_diffuse : fu.light4_diffuse;
+        float* sp = k == 0 ? fu.light2_specular : k == 1 ? fu.light3_specular : fu.light4_specular;
+        for (int i = 0; i < 3; ++i) d[i] = opt.fill_dir[k][i], df[i] = opt.fill_diffuse[k][i], sp[i] = opt.fill_specular[k][i];
+        d[3] = 1;
+    }
+    fu.light_ambient[3] = opt.gt3_lighting ? 1.0f : 0.0f;
+    fu.env_sky[3] = opt.reflection_fresnel;
+    SDL_GPUTexture* env_tex = opt.env_cube ? opt.env_cube : placeholder_cube();
+    fu.env_ground[3] = opt.env_sphere ? 3.0f : opt.env_cube ? (opt.env_gt3_lookup ? 2.0f : 1.0f) : 0.0f;
+    SDL_GPUTextureSamplerBinding sphere_sb{opt.env_sphere ? opt.env_sphere : ctx_.white_texture(),
+                                           ctx_.sampler(true, true)};
+    fu.output[0] = opt.quantize_rgb5 ? 1.0f : 0.0f;
+    for (float& t : fu.tint) t = 1.0f;
+    // The view-dependent lookups' orientation (DrawOptions::reflection_view).
+    const Mat4& rview = opt.reflection_view ? *opt.reflection_view : view;
+    for (int i = 0; i < 4; ++i) fu.view_row0[i] = rview.at(0, i), fu.view_row1[i] = rview.at(1, i);
+
+    // Visibility: one entry per mesh that passes LOD selection and culling (gathered already for the scene's pass).
+    auto& vis = vis_;
+    if (!vis_gathered_) gather_visible(view, proj, eye, items, opt, which, preplaced);
+    vis_gathered_ = false;
 
     // A draw waits until the next one: while nothing changes in between (pipeline, buffers,
     // uniforms, textures) and the next primitive's indices continue its own in the same mesh,

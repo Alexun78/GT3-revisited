@@ -524,6 +524,56 @@ A first run in a new data folder builds its pipelines while the race draws, so i
 run of the same build in the same data folder. In the chroot an occasional `--shot` picture comes out scrambled (the
 read-back, not the frame); run it again.
 
+## The Original look's scene pass on a tile GPU (Adreno)
+
+### Where the time goes
+
+OnePlus Pad 4 (Adreno 840, Turnip), Tsukuba, 6 cars, chase view, a 2412 x 1080 window, MSAA 4x, the Original look,
+`GT3R_GPU_TIMING=1` and `MESA_GPU_TRACES=print` (frames 1200 to 1500). The scene pass took 2.33 ms: about 560 draws and
+28,000 triangles, drawn in tile memory (GMEM) in 7 tiles of 384 x 1088. Turnip's trace splits it into the binning pass
+(0.22 ms), the tiles' draws (about 1.6 ms) and, at the start of each tile, a wait for the tile before it to be written
+out (0.39 ms in all). Each change below was measured alone, against the same build without it (a picture different from
+the game's, for measuring only):
+
+| Change | Scene pass (ms) |
+|---|---|
+| None | 2.33 |
+| The depth and stencil not stored at the pass's end | 2.12 |
+| `TU_DEBUG=sysmem` (no tiles) / `gmem` | 6.23 / 2.33 |
+| `TU_DEBUG=nobin` (each tile runs every draw) | 4.17 |
+| `TU_DEBUG=nolrz` | 2.33 |
+| `render_scale = 0.5` (a quarter of the pixels, 2 tiles) | 1.51 (GPU at 1000 MHz of 1200) |
+| `msaa = 1` | 1.59 |
+| The course's opaque passes left out (224 draws) | 1.30 |
+| The course's blended passes left out (114 draws) | 1.91 |
+| The course's alpha-tested passes left out (134 draws) | 2.05 |
+| Only the cars and the sky (no course scenery, 179 draws) | 0.60 |
+| Every draw sent as two (500 draws more, no state between them) | 2.45 |
+| Uniforms bound again before every draw | 2.34 |
+| The mobile build's state sort (`platform::is_mobile`) | 2.26 |
+
+So the pass is bound by its pixels and samples, the course's opaque passes first, and by the store of the tiles; the
+draws themselves cost little on Turnip (about 0.24 us each, all tiles together), and the uniforms nothing measurable.
+
+Adreno's early depth rejection (LRZ) is off for the whole pass: GT3's depth resets after the sky and the backdrop (a
+quad writing the far depth with ALWAYS) turn it off at the 7th draw, and the sky's passes, which write their depth but
+not the frame alpha (a partial colour mask counts as blending), turn off its writes at the first. With both left out
+(a wrong picture: the sky's depth then hides what lies beyond it), turning LRZ off as well changed the pass by 0.05 ms:
+not worth a different way of resetting the depth.
+
+### The depth stored only when it is read (`View3D::draw`, `View3D::gather_visible`)
+
+The pass stored its depth and stencil (four samples each) whenever a car with spinning showroom rims was in the list,
+for the rims' mask (`encode_spin_mask`), which is drawn over that depth; but the mask is drawn only in the frames where
+a rim spins fast enough on screen (`spin_filter_wanted`), about one in nine on Tsukuba. The meshes the pass draws are now
+gathered before it begins (`gather_visible`, encode's first half: what it draws and the rims' rectangles); the depth and
+stencil are stored only when the mask will read them (or a second pass, or the G-buffer). On a tile GPU the unneeded
+store was each tile's samples written to memory, and the next tile waited for it.
+
+Pad 4, 2412 x 1080, MSAA 4x, mean of two runs: Tsukuba 2.54 -> 2.14 ms (-16%), Special Stage Route 5 2.80 -> 2.49 ms
+(-11%). The pictures are the same bit for bit (Tsukuba frames 920, 1000, 1100, 1250 and 1500, Route 5 frame 1500, on
+the tablet; and on the PC). On phones, whose tiles are smaller and memory slower, the saving should be larger.
+
 ## Work in progress
 
 Being worked on in separate branches, documented in their own pages as they land: a cheaper and better looking motion
