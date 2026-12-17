@@ -547,7 +547,7 @@ private:
 
     // The motion blur's composite done by the composite, not in a pass of its own that reads and writes the whole picture
     // (cinema_composite.frag MBLUR): on a tile GPU that pass loaded and stored every tile of the picture, blurred or not.
-    // GT3R_MBLUR_FUSED=0 / 1 (default: on).
+    // GT3R_MBLUR_FUSED=0 / 1 (default: phones and tablets).
     static bool mblur_fused();
 
     // The variable rate shading (render/shading_rate.h): the tiles' frames to stay fine (R8, a texel a tile of the

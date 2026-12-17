@@ -7,6 +7,7 @@
 #include "render/rt_bvh.h"
 #include "render/rt_hw.h"
 #include "render/shading_rate.h"
+#include "platform/render_scale.h"
 #include "render/view3d.h"
 
 #include "render/shaders/generated/cinema_autoexp_comp.h"
@@ -553,10 +554,12 @@ void CinemaPass::release_vrs() {
 
 bool CinemaPass::mblur_fused() {
     static const bool on = [] {
+        // (Phones and tablets: on a desktop GPU it saved nothing measurable, RTX 2000 Ada, and the picture moves by up to 3
+        // levels.)
         const char* e = SDL_getenv("GT3R_MBLUR_FUSED");
-        const bool v = !(e && *e == '0');
+        const bool v = e && (*e == '0' || *e == '1') ? *e == '1' : platform::is_mobile();
         LOG_INFO("CinemaPass: the motion blur's composite %s", v ? "in the composite (GT3R_MBLUR_FUSED=0: a pass of its own)"
-                                                                 : "in a pass of its own (GT3R_MBLUR_FUSED=0)");
+                                                                 : "in a pass of its own (GT3R_MBLUR_FUSED=1: in the composite)");
         return v;
     }();
     return on;

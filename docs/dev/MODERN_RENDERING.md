@@ -548,7 +548,7 @@ not time: the MSAA targets are never written out already. What can be done is to
 the whole picture when another pass can do its work on the way:
 
 * **The motion blur's composite in the composite** (`cinema_composite.frag` MBLUR, `CinemaPass::mblur_fused`,
-  `GT3R_MBLUR_FUSED=0` for the separate pass, on by default). The blur's own composite loaded and stored every tile of
+  `GT3R_MBLUR_FUSED=0` / `1`, on by default on phones and tablets: on the RTX 2000 Ada it saved nothing measurable). The blur's own composite loaded and stored every tile of
   the picture (R11G11B10 at the picture's size) to blend the blur over it, even where nothing blurs; the composite now
   blends it as it reads the picture. The bloom's first pass, which read the blurred picture, lays the half-size blur
   over its five taps (without the depth test, which the bloom's spread hides); the auto exposure meters the picture
@@ -593,7 +593,7 @@ Side by side (before, the blur in the composite, VRS at 2 x 2; under each a crop
 
 | Environment | Effect |
 |---|---|
-| `GT3R_MBLUR_FUSED=0` | The motion blur's composite in a pass of its own again |
+| `GT3R_MBLUR_FUSED=0` / `1` | The motion blur's composite in a pass of its own / in the composite (default: in the composite on phones and tablets) |
 | `GT3R_VRS=1` | Variable rate shading where the device has `VK_KHR_fragment_shading_rate` (the log says `Variable rate shading: on ...`) |
 | `GT3R_VRS_THRESHOLD=<levels>` | A tile's largest step for 2 x 2 shading (default 2) |
 | `GT3R_VRS_TILE=<pixels>` | The tiles' size (8 to 64, default 32) |
