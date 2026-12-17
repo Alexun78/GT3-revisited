@@ -393,13 +393,14 @@ headroom of each status (Android 15+: when the system says moderate before 0.83,
 on Android 10 and older nor on computers.
 
 **Steps.** A ladder, the costliest first: each refresh rate of the display (`GT3Activity.refreshRates`, the display modes at
-its size) and each whole fraction of one, 55 Hz and over, each on the display refresh of its own rate where there is one
-(the 10T: 120 on 120 Hz, 90 on 90 Hz, 60 on 60 Hz); then the lowest with the dynamic resolution's top lowered to 85%,
-72% and 60% of it (`DynamicScale::set_limit`; not under its 50%, no step under 4%; none without dynamic resolution).
-`limit_60fps` (or Android's battery game mode) leaves the rates over 60 out. A step sets SDL's main loop rate whenever it
-is under the display's fastest refresh, and asks the window for the display mode of its rate
-(`GT3Activity.preferRefreshRate`: vsync then paces the frames evenly, and the panel itself uses less power); SDL learns
-of a new refresh only with a new surface, so the loop's rate holds the frames either way.
+its size) and each whole fraction of one, 55 Hz and over, each on the fastest refresh it divides (the 10T: 120 on 120 Hz,
+90 on 90 Hz, 60 on 120 Hz; with vsync a frame a little late then waits 8 ms more, not 17: a OnePlus Pad 4 held back by its
+own protection under the 60 Hz mode fell to 30 fps); then the lowest with the 3D resolution's top lowered to 85%, 72% and
+60% of it (not under 50%, no step under 4%): the dynamic resolution's limit (`DynamicScale::set_limit`), or without
+dynamic resolution the 3D resolution itself (its targets sized once for the setting's). `limit_60fps` (or Android's
+battery game mode) leaves the rates over 60 out. A step sets SDL's main loop rate whenever it is under the display's
+fastest refresh, and asks for the step's display refresh (`GT3Activity.preferRefreshRate`, and a vote on the surface,
+below); SDL learns of a new refresh only with a new surface, so the loop's rate holds the frames either way.
 
 **Moves.** Every 2 s, by the forecast and the status: warm (forecast 0.80 or more, or moderate) one step down, then 20 s
 before another, and none while the forecast falls since the last; hot (0.95, or severe) two steps down, 4 s apart; cool
@@ -408,7 +409,10 @@ before another, and none while the forecast falls since the last; hot (0.95, or 
 And by the frame rate, over 3 s of a race's frames (not the menus', not across a load): under 92% of the step's rate, the
 highest rate kept at once, the rates over it not tried for 2 minutes (doubled each time, up to 10). At the lowest rate,
 two windows in a row under 95% of it (the dynamic resolution holds frames up to 10% over its target: 55 fps under 60 for
-minutes on a warm 10T) take the next resolution limit, that step not tried again for 2 minutes. The step reached is kept
+minutes on a warm 10T) take the next resolution limit, that step not tried again for 2 minutes. A rate kept for 15 s that then falls under 65% of
+itself in a window (90 fps to 38 on the Pad 4 at a headroom of 0.50, status none, the screen dimmed: the vendor's own
+protection, which Android's readings did not show) counts as the device's heat (`sudden`): the lowest rate at once, a
+resolution step with it when even that is not kept, and no step up for 3 minutes. The step reached is kept
 in `<user data>/thermal_state.txt` and taken back by a run started within 15 minutes. The step's rate is also voted on
 the window's surface (`ANativeWindow_setFrameRate`, fixed source, always): the 10T on Android 15 kept 120 Hz with the
 window's preferred display mode alone. The gap between cool

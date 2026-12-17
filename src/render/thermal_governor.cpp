@@ -39,11 +39,11 @@ std::vector<ThermalStep> thermal_ladder(std::vector<float> rates, float current_
             if (s.fps <= cap) kept.push_back(s);
         if (!kept.empty()) c = std::move(kept);
     }
-    // The costliest first; of the same rate, the one on a display refresh of its own, else on the fastest refresh.
+    // The costliest first; of the same rate, the one on the fastest refresh it divides (60 on 120 Hz rather than on 60 Hz:
+    // with vsync a frame a little late is shown a 120th of a second later, 40 fps for it, not a 60th, 30 fps, as a
+    // OnePlus Pad 4 showed when its GPU was held back under the 60 Hz mode).
     std::stable_sort(c.begin(), c.end(), [](const ThermalStep& a, const ThermalStep& b) {
         if (!same_rate(a.fps, b.fps)) return a.fps > b.fps;
-        const bool ao = same_rate(a.fps, a.display_hz), bo = same_rate(b.fps, b.display_hz);
-        if (ao != bo) return ao;
         return a.display_hz > b.display_hz;
     });
     c.erase(std::unique(c.begin(), c.end(), [](const ThermalStep& a, const ThermalStep& b) { return same_rate(a.fps, b.fps); }), c.end());
@@ -94,8 +94,9 @@ void ThermalGovernor::reset(std::vector<ThermalStep> ladder, size_t start, const
     blocked_until_s_.assign(ladder_.size(), -1e9);
     last_down_s_ = last_up_s_ = last_trouble_s_ = -1e9;
     cool_since_s_ = -1;
+    oem_until_s_ = -1;
     probing_ = false;
-    win_start_s_ = -1, win_time_ms_ = 0, win_frames_ = 0, slow_windows_ = 0;
+    win_start_s_ = -1, win_time_ms_ = 0, win_frames_ = 0, slow_windows_ = 0, kept_windows_ = 0;
     changed_ = false;
 }
 
@@ -149,7 +150,7 @@ void ThermalGovernor::move_to(double now_s, size_t to, const char* why, double f
     changed_ = true;
     step_ = to;
     ++stats_changes_;
-    win_start_s_ = -1, win_time_ms_ = 0, win_frames_ = 0, slow_windows_ = 0; // (the frame rate judged again at the new step)
+    win_start_s_ = -1, win_time_ms_ = 0, win_frames_ = 0, slow_windows_ = 0, kept_windows_ = 0; // (the frame rate judged again at the new step)
 }
 
 void ThermalGovernor::thermal(double now_s, float headroom, int status) {
@@ -194,7 +195,7 @@ void ThermalGovernor::thermal(double now_s, float headroom, int status) {
     } else {
         cool_since_s_ = -1;
     }
-    if (cool_since_s_ >= 0 && step_ > 0 && now_s - cool_since_s_ >= up_wait_s_ && now_s - std::max(last_down_s_, last_up_s_) >= up_wait_s_ &&
+    if (cool_since_s_ >= 0 && step_ > 0 && now_s >= oem_until_s_ && now_s - cool_since_s_ >= up_wait_s_ && now_s - std::max(last_down_s_, last_up_s_) >= up_wait_s_ &&
         !blocked(now_s, step_ - 1))
         move_to(now_s, step_ - 1, heat == Heat::Unknown ? "try" : "cool", 0);
 }
@@ -235,14 +236,25 @@ void ThermalGovernor::frame(double now_s, double frame_ms, bool race) {
         return;
     }
     slow_windows_ = 0;
-    if (fps >= tune_.keep_share * current().fps) return;
+    if (fps >= tune_.keep_share * current().fps) {
+        ++kept_windows_;
+        return;
+    }
     // The highest rate the game keeps (the lowest at the least); the rates over it not tried for a while.
     size_t to = step_;
     while (to + 1 < ladder_.size() && !same_rate(ladder_[to].fps, lowest) && ladder_[to].fps * tune_.keep_share > fps) ++to;
+    // A rate held for a while that suddenly falls far (90 fps to 38 on a OnePlus Pad 4 at a headroom of 0.50, status none,
+    // the screen dimmed: the vendor's own thermal protection, which Android's readings did not show) is the device's heat:
+    // a resolution step at once if even the lowest rate is not kept, and no step up for a while.
+    const bool sudden = fps < tune_.sudden_share * current().fps && kept_windows_ >= tune_.sudden_kept_windows;
+    if (sudden) {
+        oem_until_s_ = now_s + tune_.oem_s;
+        if (same_rate(ladder_[to].fps, lowest) && fps < tune_.floor_keep_share * lowest && to + 1 < ladder_.size()) ++to;
+    }
     for (size_t i = 0; i < to; ++i)
         if (ladder_[i].fps > ladder_[to].fps + 0.5f) blocked_until_s_[i] = std::max(blocked_until_s_[i], now_s + blocked_for_s_);
     blocked_for_s_ = std::min(blocked_for_s_ * 2, tune_.blocked_max_s);
-    move_to(now_s, to, "slow", fps);
+    move_to(now_s, to, sudden ? "sudden" : "slow", fps);
     probing_ = false; // (not the temperature's: the wait for a step up stays)
 }
 
