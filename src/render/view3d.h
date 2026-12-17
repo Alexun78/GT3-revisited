@@ -675,6 +675,12 @@ private:
     void encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Mat4& view, const Mat4& proj, const Vec3& eye,
                 const std::vector<DrawItem>& items, const DrawOptions& options, Items which = Items::All,
                 const std::vector<PrePlaced>* preplaced = nullptr);
+    // encode's first half: the meshes it draws (vis_), and the spinning rims' rectangles (spin_rects_) where spin_px_ is
+    // set. draw() gathers the scene pass's before the pass begins (vis_gathered_), to know whether the rims' mask will
+    // read the pass's depth; encode then takes vis_ as it is.
+    void gather_visible(const Mat4& view, const Mat4& proj, const Vec3& eye, const std::vector<DrawItem>& items,
+                        const DrawOptions& options, Items which, const std::vector<PrePlaced>* preplaced);
+    bool vis_gathered_ = false;
     std::vector<Visible> vis_;
     std::vector<std::pair<const Visible*, const scene::Primitive*>> glass_drawn_;
     struct SortPrim {
