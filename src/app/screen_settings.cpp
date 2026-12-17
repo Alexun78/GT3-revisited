@@ -954,6 +954,9 @@ private:
                           "on top of the anti-aliasing above. With Lighting & shading at Full.",
                           {"Off", "On"}, passes.temporal_aa ? 1 : 0, [a](int i) {
                               a->config().set("video", "temporal_aa", i ? "on" : "off");
+                              // (off: the built-in upscaling, which rebuilds the picture with it, goes too)
+                              const std::string u = to_lower(a->config().get("video", "upscaler").value_or("temporal"));
+                              if (!i && (u.empty() || u == "temporal")) a->config().set("video", "upscaling", "off");
                               a->save_config();
                           });
         taa.enabled = blur.enabled;
@@ -1000,13 +1003,15 @@ private:
                                 "Draws the 3D picture smaller and rebuilds it at the screen's size from the pictures before it, "
                                 "for a higher frame rate: Quality draws two thirds of the width and height, Balanced 58%, "
                                 "Performance half, Ultra Performance (NVIDIA DLSS, AMD FSR, Arm ASR) a third. With Lighting & shading at "
-                                "Full and Temporal anti-aliasing on (or NVIDIA DLSS, AMD FSR, Arm ASR).",
+                                "Full; turns Temporal anti-aliasing on.",
                                 up_names, up_index, [a](int i) {
                                     a->config().set("video", "upscaling", kUpscaling[i]);
+                                    // (the built-in upscaling turns the temporal anti-aliasing on: it rebuilds the picture with it)
+                                    if (i > 0) a->config().set("video", "temporal_aa", "on");
                                     a->save_config();
                                 });
-        upscaling.enabled = taa.enabled && (passes.temporal_aa || dlss_on || fsr_on || asr_on);
-        if (!upscaling.enabled) upscaling.desc = !taa.enabled ? taa.desc : "Needs Temporal anti-aliasing on.";
+        upscaling.enabled = taa.enabled;
+        if (!upscaling.enabled) upscaling.desc = taa.desc;
         Row& spray = choice("Tire spray & dust",
                             "Original: GT3's own puffs. Volumetric: spray, dust and snow thrown up by the tires and "
                             "swirling in the cars' wake. For fast graphics hardware.",

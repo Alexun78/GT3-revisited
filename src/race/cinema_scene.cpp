@@ -29,8 +29,9 @@ RenderingPasses RenderingPasses::load(const IniDocument& config) {
                                  : RayTracing::Off;
     p.volumetric_spray = to_lower(config.get("video", "tire_spray").value_or("original")) == "volumetric";
     p.motion_blur = motion_blur_amount(config);
-    p.temporal_aa = to_lower(config.get("video", "temporal_aa").value_or("on")) != "off";
     p.upscale = upscale_share(config);
+    // (the built-in upscaling rebuilds the picture with the temporal anti-aliasing: on with it, as with the other upscalers)
+    p.temporal_aa = to_lower(config.get("video", "temporal_aa").value_or("on")) != "off" || p.upscale < 0.999f;
     p.dlss = render::dlss::setting_from_words(config.get("video", "upscaler").value_or("temporal"),
                                               config.get("video", "upscaling").value_or("off"));
     p.fsr = render::fsr::setting_from_words(config.get("video", "upscaler").value_or("temporal"),
