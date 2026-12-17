@@ -586,7 +586,11 @@ void View3D::release_target() {
 }
 
 bool View3D::ensure_target(SDL_Renderer* renderer, int w, int h) {
-    if (w == width_ && h == height_ && samples_ == ctx_.msaa() && wrapper_) return true;
+    // One sample a pixel: the depth sampled too where it may be, the lighting passes' depth when this view's pass writes
+    // their G-buffer (draw), once they were asked for (a race with the original's lighting never samples it).
+    const bool sample_depth = ctx_.sample_count() == SDL_GPU_SAMPLECOUNT_1 && ctx_.depth_sampleable() && ctx_.gbuffer_possible() &&
+                              ctx_.cinema_asked();
+    if (w == width_ && h == height_ && samples_ == ctx_.msaa() && wrapper_ && depth_sampled_ == sample_depth) return true;
     release_target();
     SDL_GPUDevice* dev = ctx_.device();
     SDL_GPUTextureCreateInfo ti{};
@@ -608,9 +612,7 @@ bool View3D::ensure_target(SDL_Renderer* renderer, int w, int h) {
     ti.format = ctx_.depth_format();
     ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
     ti.sample_count = ctx_.sample_count();
-    // One sample a pixel: sampled too where it may be, the lighting passes' depth when this view's pass writes their
-    // G-buffer (draw).
-    depth_sampled_ = ctx_.sample_count() == SDL_GPU_SAMPLECOUNT_1 && ctx_.depth_sampleable() && ctx_.gbuffer_shaders();
+    depth_sampled_ = sample_depth;
     if (depth_sampled_) ti.usage |= SDL_GPU_TEXTUREUSAGE_SAMPLER;
     depth_ = SDL_CreateGPUTexture(dev, &ti);
     if (!color_ || !depth_ || (ctx_.sample_count() != SDL_GPU_SAMPLECOUNT_1 && !msaa_)) {

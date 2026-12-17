@@ -332,6 +332,10 @@ public:
     bool gbuffer_shaders() const { return gbuf_vs_[0] != nullptr; }
     // Lets them go (GpuOptions::gbuffer_shaders off, decided after the start): before the pipelines are warmed or built.
     void release_gbuffer_shaders();
+    // They can be (created by the first prepare_cinema): a view's depth is then made to be sampled once the lighting
+    // passes were asked for (View3D::ensure_target).
+    bool gbuffer_possible() const { return !gles_ && !gbuf_failed_ && cinema_supported(); }
+    bool cinema_asked() const { return cinema_ != nullptr; }
     // Arm's Mali and Immortalis GPUs run half precision (mediump, SPIR-V RelaxedPrecision) at twice the rate and with half
     // the registers; CinemaPass then takes the half-precision builds of its passes at the picture's size (the upscaler,
     // the sharpening, the bloom, the motion blur's gather and composite). Elsewhere the full-precision ones (other drivers
@@ -538,6 +542,8 @@ private:
     // full, PLAIN, PLAIN NO_DISCARD, FAST, FAST NO_DISCARD, FAST FAST_UVR, FAST FAST_UVR NO_DISCARD, FX and SPIN_COPIES.
     SDL_GPUShader* gbuf_vs_[4] = {};
     SDL_GPUShader* gbuf_fs_[9] = {};
+    bool gbuf_failed_ = false; // (ensure_gbuffer_shaders could not create them)
+    bool ensure_gbuffer_shaders();
     SDL_GPUTextureFormat gbuf_dn_format_ = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
     bool depth_sampleable_ = false;
     bool half_precision_passes_ = false;
