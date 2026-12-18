@@ -176,4 +176,42 @@ void audio_thread() {
     else LOG_WARN("Audio thread cores (GT3R_AUDIO_CORES=%s): not set (cores '%s' of %d)", e, list.c_str(), cpu_count());
 }
 
+void game_thread() {
+    thread_local bool done = false;
+    if (done) return;
+    done = true;
+    const char* e = std::getenv("GT3R_GAME_CORES");
+#ifdef __ANDROID__
+    const std::string v = e && *e ? e : "big";
+#else
+    const std::string v = e && *e ? e : "";
+#endif
+    if (v.empty() || v == "off" || v == "0") return;
+    if (active()) {
+        LOG_INFO("Game thread cores (GT3R_GAME_CORES=%s): not set, GT3R_CPU_CORES holds every thread", v.c_str());
+        return;
+    }
+    const std::vector<int> cores = parse(v);
+    if (cores.empty() || int(cores.size()) >= cpu_count()) {
+        LOG_INFO("Game thread cores (GT3R_GAME_CORES=%s): every core alike, not set", v.c_str());
+        return;
+    }
+    std::string list, freqs;
+    for (int c : cores) {
+        list += (list.empty() ? "" : ",") + std::to_string(c);
+        const long khz = max_freq(c);
+        freqs += (freqs.empty() ? "" : ",") + (khz > 0 ? std::to_string(khz / 1000) : std::string("?"));
+    }
+    bool ok = false;
+#ifdef GT3R_AFFINITY_LINUX
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int c : cores) CPU_SET(c, &set);
+    ok = sched_setaffinity(0, sizeof set, &set) == 0;
+#endif
+    if (ok) LOG_INFO("Game thread cores (GT3R_GAME_CORES=%s): the game thread on %s of %d (top MHz %s); GT3R_GAME_CORES=off leaves it to the system",
+                     v.c_str(), list.c_str(), cpu_count(), freqs.c_str());
+    else LOG_WARN("Game thread cores (GT3R_GAME_CORES=%s): not set", v.c_str());
+}
+
 } // namespace gt3r::cpu_affinity
