@@ -245,6 +245,9 @@ void ThermalGovernor::thermal(double now_s, float headroom, int status) {
         }
         // Warm: a step down, then time for the temperature to answer; and none while the forecast already falls since the
         // last one (the step is working).
+        // (warm alone never takes the pace under the floor (60): the steady rates under it are for a device too slow, or
+        // hot; a phone only warm at a fixed resolution stays at 60)
+        if (ladder_[step_ + 1].fps < floor_rate() - 0.5f) return;
         const bool falling = hr && !std::isnan(headroom_at_down_) && headroom_ < headroom_at_down_ - 0.02f;
         if (now_s - last_down_s_ >= tune_.warm_hold_s && !falling) move_to(now_s, step_ + 1, "warm", 0);
         return;
