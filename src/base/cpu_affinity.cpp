@@ -55,10 +55,22 @@ int cpu_count() {
 #endif
 }
 
-// "little", "little:<n>", "big", "big:<n>", or a list "0-3,6".
+// "little", "little:<n>", "big", "big:<n>", "fast" (every core but the slowest kind: on 1+3+4 or 2+6 designs the
+// big and middle cores; nothing to choose where all cores are alike), or a list "0-3,6".
 std::vector<int> parse(const std::string& v) {
     std::vector<int> cores;
     const int n = cpu_count();
+    if (v == "fast") {
+        long low = -1;
+        std::vector<long> freq(static_cast<size_t>(n));
+        for (int c = 0; c < n; ++c) {
+            freq[size_t(c)] = max_freq(c);
+            if (freq[size_t(c)] > 0 && (low < 0 || freq[size_t(c)] < low)) low = freq[size_t(c)];
+        }
+        for (int c = 0; c < n; ++c)
+            if (freq[size_t(c)] > low) cores.push_back(c);
+        return cores;
+    }
     const bool little = v.rfind("little", 0) == 0, big = v.rfind("big", 0) == 0;
     if (little || big) {
         std::vector<long> freq(static_cast<size_t>(n));
@@ -182,7 +194,7 @@ void game_thread() {
     done = true;
     const char* e = std::getenv("GT3R_GAME_CORES");
 #ifdef __ANDROID__
-    const std::string v = e && *e ? e : "big";
+    const std::string v = e && *e ? e : "fast";
 #else
     const std::string v = e && *e ? e : "";
 #endif

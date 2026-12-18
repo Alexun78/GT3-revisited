@@ -21,7 +21,7 @@ bool active();
 // GT3R_CPU_CORES is set (that one moves every thread).
 void audio_thread();
 
-// GT3R_GAME_CORES (big by default on Android, elsewhere unset; off: nothing; or little, a list as
+// GT3R_GAME_CORES (fast by default on Android: every core but the slowest kind; elsewhere unset; off: nothing; or little, a list as
 // above): the game thread (the one calling it, every frame) kept on the cores of the highest top
 // frequency. On a big.LITTLE phone the scheduler otherwise moves it now and then to a little core,
 // where a frame's work triples (a Pad 4 held to a weak phone's speeds: 99th percentile 17 ms -> 7 ms,
