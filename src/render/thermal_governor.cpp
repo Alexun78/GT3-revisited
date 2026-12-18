@@ -58,7 +58,7 @@ std::vector<ThermalStep> thermal_ladder(std::vector<float> rates, float current_
     // then).
     std::vector<ThermalStep> steady;
     for (float r : rates)
-        for (int k = 1; r / float(k) >= kSteadyLowest - 0.01f; ++k)
+        for (int k = 1; r >= kLowestRate && r / float(k) >= kSteadyLowest - 0.01f; ++k) // (not a display mode under 55 Hz)
             if (const float f = r / float(k); f < lowest.fps - 0.5f && f < kLowestRate) steady.push_back({f, r, 0});
     std::stable_sort(steady.begin(), steady.end(), [](const ThermalStep& a, const ThermalStep& b) {
         if (!same_rate(a.fps, b.fps)) return a.fps > b.fps;
@@ -263,14 +263,20 @@ void ThermalGovernor::frame(double now_s, double frame_ms, bool race, double bus
         probing_ = false;
     };
     if (current().fps < lowest - 0.5f) {
-        // A steady rate under the floor. Not kept: the next one down. Kept with the frames' work well within the floor's
-        // frame time (the game thread busy under `light_share` of it, its waits for the GPU included): the floor again, as
-        // soon as its steps may be tried.
+        // A steady rate under the floor. Not kept for a few windows: the next one down, this one not tried for a while. Kept
+        // with the frames' work well within the frame time of the rate above (the game thread busy under `light_share` of
+        // it, its waits for the GPU included): that rate (the next steady one, else the floor), as soon as it may be tried.
         if (fps < tune_.floor_keep_share * current().fps) {
-            if (step_ + 1 < ladder_.size()) move_to(now_s, step_ + 1, "slow", fps), probing_ = false;
+            if (++slow_windows_ < tune_.floor_windows || step_ + 1 >= ladder_.size()) return;
+            slow_windows_ = 0;
+            blocked_until_s_[step_] = std::max(blocked_until_s_[step_], now_s + steady_blocked_for_s_);
+            move_to(now_s, step_ + 1, "slow", fps);
+            probing_ = false;
             return;
         }
-        if (busy < tune_.light_share * 1000.0 / lowest && !blocked(now_s, floor_step)) move_to(now_s, floor_step, "light", fps);
+        slow_windows_ = 0;
+        const size_t up = step_ > steady_step ? step_ - 1 : floor_step;
+        if (busy < tune_.light_share * 1000.0 / ladder_[up].fps && !blocked(now_s, up)) move_to(now_s, up, "light", fps);
         return;
     }
     if (same_rate(current().fps, lowest)) {

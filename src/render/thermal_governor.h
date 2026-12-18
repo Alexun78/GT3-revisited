@@ -15,13 +15,14 @@
 //    the wait before the next doubles (up to 8 minutes), and comes back down after 5 minutes held without trouble.
 //  - the frame rate itself: a step whose rate the game does not keep (under 92% of it over 3 s of a race's frames) gives
 //    way at once to the highest rate it does keep, and is not tried again for 2 minutes (doubled each time, up to 10).
-//  - under the floor (the lowest rate of 55 and over: 60), steady rates, whole fractions of the display's rates down to 30
-//    (45 on 90 Hz, 40 and 30 on 120 Hz): a device far from keeping the floor (under 85% of it: 45 fps under 60 on a weak phone's CPU,
-//    frames of 2 and 3 refreshes in turn, judder) or past its last resolution step takes the highest steady rate it keeps,
-//    the floor's steps not tried for 30 s (doubled each time it fails again, up to 10 minutes); it goes back to the floor
-//    as soon as they may be tried and its frames' work (the game thread's, the waits for the GPU in it) is under 55% of the
-//    floor's frame time (at the steady rate the other threads, the sound's, leave the game thread more of a small CPU: 70%
-//    took a 2-core phone back up to 54 fps under 60).
+//  - under the floor (the lowest rate of 55 and over: 60), steady rates, whole fractions of the display's rates of 55 Hz and
+//    over down to 30 (45 on 90 Hz, 40 and 30 on 120 Hz). A device far from keeping the floor (under 85% of it: 45 fps under
+//    60 on a weak phone's CPU, frames of 2 and 3 refreshes in turn, judder), or past its last resolution step, takes the
+//    highest steady rate it keeps (95% of it, as the floor), the floor's steps not tried for 30 s (doubled each time it falls
+//    again, up to 10 minutes). A steady rate not kept for two windows gives way to the next one down; it goes up to the rate
+//    above (the next steady one, then the floor) as soon as that may be tried and its frames' work (the game thread's, the
+//    waits for the GPU in it) is under 55% of that rate's frame time (at a lower rate the other threads, the sound's, leave
+//    the game thread more of a small CPU: 70% took a 2-core phone back up to 54 fps under 60).
 // The gap between cool and warm and the waits keep it from pumping: a step changes every 20 s at the most going down,
 // every minute at the most going up. Without any thermal reading (a computer, Android 10 and older) only the frame rate
 // moves it, and every minute it may try a step up.
