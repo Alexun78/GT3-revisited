@@ -18,6 +18,26 @@ void DynamicScale::reset(float max_scale, float refresh_hz, float start_scale) {
     }
 }
 
+void DynamicScale::set_target(float fps, float refresh_hz) {
+    const double refresh = refresh_hz > 1 ? 1000.0 / refresh_hz : refresh_ms_;
+    const double target = std::ceil(1000.0 / (fps > 1 ? fps : 60.0) / refresh - 0.05) * refresh;
+    if (std::abs(target - target_ms_) < 0.01 && std::abs(refresh - refresh_ms_) < 0.01) return;
+    const bool longer = target > target_ms_ + 0.01;
+    refresh_ms_ = refresh, target_ms_ = target;
+    window_ms_ = present_ms_ = late_ms_ = 0, frames_ = missed_ = 0;
+    good_windows_ = 0;
+    if (std::exchange(trial_, false)) scale_ = before_trial_; // (judged against the old target: put back)
+    probed_ = false;
+    if (longer) quick_ = true, ceiling_ = kNoCeiling, ceiling_windows_ = 0; // (room for more pixels: climb at once)
+}
+
+void DynamicScale::settle() {
+    window_ms_ = present_ms_ = late_ms_ = 0, frames_ = missed_ = 0;
+    settle_ = 5;
+    quick_ = true, probed_ = false;
+    if (std::exchange(trial_, false)) scale_ = before_trial_; // (not judged: put back)
+}
+
 void DynamicScale::set_limit(float limit) {
     limit_ = limit > 0 && limit < max_ ? std::max(limit, kMin) : 0;
     scale_ = std::min(scale_, top());
@@ -27,10 +47,7 @@ void DynamicScale::set_limit(float limit) {
 float DynamicScale::frame(double frame_ms, double present_ms) {
     if (frame_ms <= 0) return scale_;
     if (frame_ms > 250) { // a load or a pause: the next ~5 s settle (first draws, pipelines warming)
-        window_ms_ = present_ms_ = late_ms_ = 0, frames_ = missed_ = 0;
-        settle_ = 5;
-        quick_ = true, probed_ = false;
-        if (std::exchange(trial_, false)) scale_ = before_trial_; // (not judged: put back)
+        settle();
         return scale_;
     }
     window_ms_ += frame_ms, present_ms_ += present_ms, ++frames_;

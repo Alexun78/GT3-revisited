@@ -44,6 +44,15 @@ public:
     // stop there. Kept by frame(), cleared by reset().
     void set_limit(float limit);
     float limit() const { return limit_; }
+    // The frame rate the frames are held to (render/thermal_governor.h: a steady rate under 60, 40 fps on 120 Hz) on a
+    // display of `refresh_hz` (0: the one given to reset()): the target becomes the whole number of refreshes at or above
+    // 1/`fps` (25 ms at 40 fps on 120 Hz, 22.2 at 45 on 90), and the scale is judged afresh from the next frame; a longer
+    // target than before (a lower rate) steps up at every clean second again, as after a load, so that the picture gets
+    // back the pixels the lower rate makes room for. The same target again: nothing. `fps` 0: 60, as reset() has it.
+    void set_target(float fps, float refresh_hz);
+    // The next ~5 s not judged, as after a load (a graphics setting changed, pipelines being built: a few very slow frames
+    // that are not the picture's size); the steps up quick again after.
+    void settle();
     double target_ms() const { return target_ms_; }
 
 private:

@@ -16,7 +16,11 @@
 //  - the frame rate itself: a step whose rate the game does not keep (under 92% of it over 3 s of a race's frames) gives
 //    way at once to the highest rate it does keep, and is not tried again for 2 minutes (doubled each time, up to 10).
 //  - under the floor (the lowest rate of 55 and over: 60), steady rates, whole fractions of the display's rates of 55 Hz and
-//    over down to 30 (45 on 90 Hz, 40 and 30 on 120 Hz). A device far from keeping the floor (under 85% of it: 45 fps under
+//    over down to 30 (45 on 90 Hz, 40 and 30 on 120 Hz). With dynamic resolution (resolution()) it absorbs the floor's heavy
+//    passages first: a steady rate only once its scale has sat at its least for 6 s (a OnePlus 10T in Full went to 40 fps
+//    on a few seconds at 41.6 with the 3D still at 75%); and at a steady rate the dynamic resolution aims at that rate's
+//    frame time (DynamicScale::set_target: 25 ms at 40 fps), not 60's, so the pixels come back. A device far from keeping
+//    the floor (under 85% of it: 45 fps under
 //    60 on a weak phone's CPU, frames of 2 and 3 refreshes in turn, judder), or past its last resolution step, takes the
 //    highest steady rate it keeps (95% of it, as the floor), the floor's steps not tried for 30 s (doubled each time it falls
 //    again, up to 10 minutes). A steady rate not kept for two windows gives way to the next one down; it goes up to the rate
@@ -64,7 +68,9 @@ struct ThermalTuning {
     double perf_window_s = 3;                      // a race's frames judged together
     float keep_share = 0.92f;                      // a rate kept: this share of it on average
     float floor_keep_share = 0.95f;                // the lowest rate kept: this share of it, else a resolution step down
-    float steady_share = 0.85f;                    // the floor under this share of it: a steady rate under it at once
+    float steady_share = 0.85f;                    // the floor under this share of it: a steady rate under it at once...
+    double resolution_floor_s = 6;                 // ...once the dynamic resolution has been at its least this long (resolution())
+    double grace_s = 3;                            // frames not judged this long after a load, a settings change, hold()
     float light_share = 0.55f;                     // a steady rate's frames this light (busy share of the floor's frame): the floor
     double steady_blocked_s = 30;                  // the floor's steps after a fall to a steady rate: not tried for this long
     int floor_windows = 2;                         // ...after this many windows in a row under it
@@ -94,10 +100,27 @@ public:
     // `busy_ms`: the frame's work on the game thread (its waits for the GPU in it), for a steady rate's way back up (under
     // 0: the frame's time).
     void frame(double now_s, double frame_ms, bool race, double busy_ms = -1);
+    // The dynamic resolution's scale now and its least (render/dynamic_scale.h), every frame it runs. Known, it absorbs
+    // the floor's heavy passages first: a steady rate under the floor only once the scale has sat at its least for
+    // resolution_floor_s; and a steady rate's way back up counts the frames' work as at the least scale (half of it taken
+    // to go with the pixels), as the dynamic resolution spends the room of a lower rate on pixels. Never called (no
+    // dynamic resolution): the frame rate alone, as before.
+    void resolution(double now_s, float scale, float least);
+    // The graphics settings changed (the preset, the lighting, MSAA, the 3D resolution, upscaling ...): what the frame rate
+    // taught is another setting's (a OnePlus 10T fell to 45 fps in Full; in Lite it holds 120): the rates not kept are
+    // free again, their waits back to the first, and the step goes back to heat_step(), where the temperature alone put it.
+    void forget_slowness(double now_s);
+    // The step the temperature alone has taken it to (the warm, hot and sudden steps down, less the cool steps up; never a
+    // steady rate under the floor): what a later run may start from (the app keeps it between runs, not the step itself).
+    size_t heat_step() const;
+    // Frames not judged for the frame rate until `grace_s` after `now_s` (pipelines being built, targets made again: a few
+    // very slow frames that are not the settings' pace). A load (a frame over 250 ms) and forget_slowness() give the same.
+    void hold(double now_s, double grace_s);
 
     size_t step() const { return step_; }
     const ThermalStep& current() const { return ladder_[step_]; }
     const std::vector<ThermalStep>& ladder() const { return ladder_; }
+    const Tuning& tuning() const { return tune_; }
     Heat heat() const { return heat_; }
     float headroom() const { return headroom_; }
     int status() const { return status_; }
@@ -131,6 +154,11 @@ private:
     double headroom_at_s_ = -1e9;
     double last_down_s_ = -1e9, last_up_s_ = -1e9, last_trouble_s_ = -1e9;
     double cool_since_s_ = -1;
+    size_t heat_down_ = 0;        // the steps down the temperature took (heat_step)
+    double grace_until_s_ = -1;   // frames not judged until then (hold)
+    bool res_known_ = false;      // resolution() called
+    float res_scale_ = 1, res_least_ = 1;
+    double res_floor_since_s_ = -1; // the dynamic resolution at its least since then (-1: not)
     double oem_until_s_ = -1; // a sudden fall of the frame rate: no step up until then
     float headroom_at_down_ = std::nanf(""); // the forecast at the last step down
     double up_wait_s_ = 60;

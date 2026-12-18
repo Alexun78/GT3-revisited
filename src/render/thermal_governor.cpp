@@ -104,6 +104,7 @@ void ThermalGovernor::reset(std::vector<ThermalStep> ladder, size_t start, const
     ladder_ = std::move(ladder);
     tune_ = tuning;
     step_ = std::min(start, ladder_.size() - 1);
+    heat_down_ = step_; // (a start from a kept step: the temperature's, heat_step())
     up_wait_s_ = tune_.up_wait_s;
     blocked_for_s_ = tune_.blocked_s;
     steady_blocked_for_s_ = tune_.steady_blocked_s;
@@ -113,12 +114,14 @@ void ThermalGovernor::reset(std::vector<ThermalStep> ladder, size_t start, const
     oem_until_s_ = -1;
     probing_ = false;
     win_start_s_ = -1, win_time_ms_ = 0, win_busy_ms_ = 0, win_frames_ = 0, slow_windows_ = 0, kept_windows_ = 0;
+    grace_until_s_ = -1;
     changed_ = false;
 }
 
 void ThermalGovernor::relabel(std::vector<ThermalStep> ladder) {
     if (ladder.empty()) ladder.push_back(ThermalStep{});
     const size_t best = nearest(ladder, current());
+    const size_t heat = nearest(ladder, ladder_[heat_step()]);
     std::vector<double> blocked(ladder.size(), -1e9);
     for (size_t i = 0; i < ladder.size(); ++i)
         for (size_t j = 0; j < ladder_.size(); ++j)
@@ -126,6 +129,35 @@ void ThermalGovernor::relabel(std::vector<ThermalStep> ladder) {
     ladder_ = std::move(ladder);
     blocked_until_s_ = std::move(blocked);
     step_ = best;
+    heat_down_ = heat;
+}
+
+void ThermalGovernor::hold(double now_s, double grace_s) {
+    grace_until_s_ = std::max(grace_until_s_, now_s + grace_s);
+    win_start_s_ = -1, win_time_ms_ = 0, win_busy_ms_ = 0, win_frames_ = 0;
+}
+
+size_t ThermalGovernor::heat_step() const {
+    size_t last = 0; // (the last step at the floor's rate or above: no steady rate)
+    const float floor = floor_rate();
+    for (size_t i = 0; i < ladder_.size(); ++i)
+        if (ladder_[i].fps >= floor - 0.5f) last = i;
+    return std::min(heat_down_, last);
+}
+
+void ThermalGovernor::forget_slowness(double now_s) {
+    std::fill(blocked_until_s_.begin(), blocked_until_s_.end(), -1e9);
+    blocked_for_s_ = tune_.blocked_s;
+    steady_blocked_for_s_ = tune_.steady_blocked_s;
+    win_start_s_ = -1, win_time_ms_ = 0, win_busy_ms_ = 0, win_frames_ = 0, slow_windows_ = 0, kept_windows_ = 0;
+    res_floor_since_s_ = -1;
+    hold(now_s, tune_.grace_s);
+    if (step_ != heat_step()) {
+        const size_t heat = heat_down_;
+        move_to(now_s, heat_step(), "settings", 0);
+        heat_down_ = heat; // (not the temperature's move)
+    }
+    probing_ = false;
 }
 
 size_t ThermalGovernor::nearest(const std::vector<ThermalStep>& ladder, const ThermalStep& like) {
@@ -169,6 +201,10 @@ void ThermalGovernor::move_to(double now_s, size_t to, const char* why, double f
     } else {
         last_up_s_ = now_s, probing_ = true;
     }
+    const std::string w = why;
+    if (w == "warm" || w == "hot") heat_down_ += to > step_ ? to - step_ : 0;
+    else if (w == "sudden") heat_down_ = std::max(heat_down_, to); // (the vendor's own heat)
+    else if (w == "cool" || w == "try") heat_down_ -= std::min(heat_down_, step_ > to ? step_ - to : 0);
     change_ = {step_, to, why, fps};
     changed_ = true;
     step_ = to;
@@ -230,7 +266,8 @@ void ThermalGovernor::frame(double now_s, double frame_ms, bool race, double bus
         ++stats_frames_, stats_time_ms_ += frame_ms;
         if (frame_ms > 1.5 * 1000.0 / std::max(1.0f, current().fps)) ++stats_late_;
     }
-    if (!race || !(frame_ms > 0) || frame_ms > 250) { // (a load, a pause: judged again from the next frame)
+    if (race && frame_ms > 250) hold(now_s, tune_.grace_s); // (a load, a pause: its first frames are not the pace either)
+    if (!race || !(frame_ms > 0) || frame_ms > 250 || now_s < grace_until_s_) { // (judged again after)
         win_start_s_ = -1, win_time_ms_ = 0, win_busy_ms_ = 0, win_frames_ = 0;
         return;
     }
@@ -276,7 +313,13 @@ void ThermalGovernor::frame(double now_s, double frame_ms, bool race, double bus
         }
         slow_windows_ = 0;
         const size_t up = step_ > steady_step ? step_ - 1 : floor_step;
-        if (busy < tune_.light_share * 1000.0 / ladder_[up].fps && !blocked(now_s, up)) move_to(now_s, up, "light", fps);
+        // (with the dynamic resolution, the work as at its least scale: half of it taken to go with the pixels)
+        double light = busy;
+        if (res_known_ && res_scale_ > res_least_ + 0.01f) {
+            const double px = double(res_least_) * res_least_ / (double(res_scale_) * res_scale_);
+            light = busy * (0.5 + 0.5 * px);
+        }
+        if (light < tune_.light_share * 1000.0 / ladder_[up].fps && !blocked(now_s, up)) move_to(now_s, up, "light", fps);
         return;
     }
     if (same_rate(current().fps, lowest)) {
@@ -291,7 +334,9 @@ void ThermalGovernor::frame(double now_s, double frame_ms, bool race, double bus
         if (++slow_windows_ < tune_.floor_windows) return;
         slow_windows_ = 0;
         const bool resolution_left = step_ + 1 < steady_step;
-        if (steady_step < ladder_.size() && (!resolution_left || fps < tune_.steady_share * current().fps)) {
+        // (the dynamic resolution absorbs the heavy passages first: a steady rate only once it has sat at its least a while)
+        const bool res_spent = !res_known_ || (res_floor_since_s_ >= 0 && now_s - res_floor_since_s_ >= tune_.resolution_floor_s);
+        if (steady_step < ladder_.size() && res_spent && (!resolution_left || fps < tune_.steady_share * current().fps)) {
             to_steady("uneven");
             return;
         }
@@ -323,6 +368,13 @@ void ThermalGovernor::frame(double now_s, double frame_ms, bool race, double bus
     blocked_for_s_ = std::min(blocked_for_s_ * 2, tune_.blocked_max_s);
     move_to(now_s, to, sudden ? "sudden" : "slow", fps);
     probing_ = false; // (not the temperature's: the wait for a step up stays)
+}
+
+void ThermalGovernor::resolution(double now_s, float scale, float least) {
+    res_known_ = true;
+    res_scale_ = scale, res_least_ = least;
+    if (scale > least + 0.01f) res_floor_since_s_ = -1;
+    else if (res_floor_since_s_ < 0) res_floor_since_s_ = now_s;
 }
 
 bool ThermalGovernor::take_change(Change& out) {
