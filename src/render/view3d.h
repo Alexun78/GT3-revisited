@@ -877,6 +877,13 @@ private:
                  int ph, float out_w, float out_h, bool cycle, bool fused_grade = false);
     bool ensure_grade_state(SDL_Renderer* renderer, SDL_GPUCommandBuffer* cmd, const DrawOptions::PostGrade& g);
     void release_grade_state();
+    // The spatial upscaling (GpuContext::spatial_upscale): present_spatial.frag's state for SDL's renderer, plain or with the
+    // fused grade (ensure_grade_state's table and uniforms), its uniforms for the picture's used corner (sw x sh of a
+    // tw x th texture); null where it cannot be made (then the bilinear filter, as before).
+    SDL_GPURenderState* spatial_state(SDL_Renderer* renderer, bool grade, int sw, int sh, int tw, int th);
+    void release_spatial_state();
+    // Its measure (GT3R_SPATIAL_BENCH=1 with GT3R_GPU_TIMING=1), in a command buffer of its own after the view's.
+    void spatial_bench(int sw, int sh, int tw, int th, int ow, int oh);
     int last_w_ = 0, last_h_ = 0, snap_w_ = 0, snap_h_ = 0; // their pictures' sizes
     SDL_GPUBuffer *quad_vb_ = nullptr, *quad_ib_ = nullptr;
     // The screen geometry of the passes after the scene (refilled per draw), and the picture's copy
@@ -933,6 +940,22 @@ private:
 #endif
     SDL_Renderer* grade_state_renderer_ = nullptr;
     SDL_GPUTexture* grade_state_table_ = nullptr;
+    struct GradeUniforms { // present_grade.frag's PresentGradeUniforms, as ensure_grade_state last set them
+        float grade[4];
+        float levels[4];
+        float diag[4];
+        float off[4];
+    } grade_uniforms_{};
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+    SDL_GPURenderState* spatial_state_[2] = {}; // (spatial_state: plain, with the grade)
+#endif
+    SDL_Renderer* spatial_renderer_ = nullptr;
+    SDL_GPUTexture* spatial_table_ = nullptr; // (the grade's table the state with the grade binds)
+    bool spatial_failed_ = false;
+    SDL_GPUShader* bench_vs_ = nullptr; // (spatial_bench)
+    SDL_GPUGraphicsPipeline* bench_pipe_ = nullptr;
+    SDL_GPUTexture* bench_target_ = nullptr;
+    int bench_w_ = 0, bench_h_ = 0;
     bool color_ungraded_ = false;
     int hdr_logged_ = -1; // the last hdr_frame_ logged (-1: none yet)
     bool hdr_frame_ = false; // this frame's picture is hdr_out_ (an HDR output), not color_

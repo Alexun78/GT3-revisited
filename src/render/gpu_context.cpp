@@ -52,6 +52,10 @@
 #include "render/shaders/generated/model_frag_fx_gbuf.h"
 #include "render/shaders/generated/model_frag_copy_gbuf.h"
 #include "render/shaders/generated/present_grade_frag.h"
+#include "render/shaders/generated/present_spatial_frag.h"
+#include "render/shaders/generated/present_spatial_grade_frag.h"
+#include "render/shaders/generated/present_spatial_grade_half_frag.h"
+#include "render/shaders/generated/present_spatial_half_frag.h"
 #include "render/shaders/generated/srgb_picture_frag.h"
 #include "render/shaders/generated/texture_check_frag.h"
 #include "scene/model.h"
@@ -366,6 +370,23 @@ SDL_GPURenderState* GpuContext::srgb_picture_state() {
 #endif
 }
 
+void GpuContext::set_spatial_upscale(bool on) {
+    if (on == spatial_upscale_) return;
+    spatial_upscale_ = on;
+    LOG_INFO("3D picture: spatial upscaling %s%s", on ? "on" : "off", on && !spatial_upscale_supported() ? " (not on OpenGL ES)" : "");
+}
+
+SDL_GPUShader* GpuContext::present_spatial_shader(bool grade) {
+    if (!spatial_upscale_supported() || !device_) return nullptr;
+    SDL_GPUShader*& fs = fs_present_spatial_[grade ? 1 : 0];
+    if (!fs) {
+        const bool half = half_precision_passes_;
+        fs = grade ? create_shader(half ? GT3R_SHADER_CODE(present_spatial_grade_half_frag) : GT3R_SHADER_CODE(present_spatial_grade_frag), false, 2, 1)
+                   : create_shader(half ? GT3R_SHADER_CODE(present_spatial_half_frag) : GT3R_SHADER_CODE(present_spatial_frag), false, 1, 1);
+    }
+    return fs;
+}
+
 bool render_picture(SDL_Renderer* r, SDL_Texture* texture, const SDL_FRect* src, const SDL_FRect* dst) {
 #if SDL_VERSION_ATLEAST(3, 4, 0)
     auto* ctx = static_cast<GpuContext*>(SDL_GetPointerProperty(SDL_GetRendererProperties(r), kGpuContextProperty, nullptr));
@@ -562,6 +583,8 @@ GpuContext::~GpuContext() {
     if (srgb_state_) SDL_DestroyGPURenderState(srgb_state_);
 #endif
     if (fs_srgb_picture_) SDL_ReleaseGPUShader(device_, fs_srgb_picture_);
+    for (SDL_GPUShader*& fs : fs_present_spatial_)
+        if (fs) SDL_ReleaseGPUShader(device_, fs), fs = nullptr;
     if (renderer_) SDL_DestroyRenderer(renderer_); // releases the window claim
     if (device_) SDL_DestroyGPUDevice(device_);
 }

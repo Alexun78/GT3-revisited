@@ -124,7 +124,14 @@ CINEMA = [("cinema_quad_vert", "cinema_quad.vert", []),
           ("cinema_rt_shadow_comp", "cinema_rt_shadow.comp", []),
           ("cinema_rt_reflect_comp", "cinema_rt_reflect.comp", []),
           ("cinema_rt_gi_comp", "cinema_rt_gi.comp", []),
-          ("cinema_rt_temporal_comp", "cinema_rt_temporal.comp", [])]
+          ("cinema_rt_temporal_comp", "cinema_rt_temporal.comp", []),
+          # The spatial upscaling drawn by SDL's 2D renderer (GpuContext::spatial_upscale, View3D::present), alone or with
+          # the fused post grade, and in half precision for Arm GPUs; the vertex shader of its measure (View3D's bench).
+          ("present_spatial_frag", "present_spatial.frag", []),
+          ("present_spatial_half_frag", "present_spatial.frag", ["HALF"]),
+          ("present_spatial_grade_frag", "present_spatial.frag", ["GRADE"]),
+          ("present_spatial_grade_half_frag", "present_spatial.frag", ["GRADE", "HALF"]),
+          ("present_bench_vert", "present_bench.vert", [])]
 # The ray tracing passes on the GPU's ray tracing hardware (render/rt_hw.h, GT3R_VULKAN_EXT builds on Vulkan devices with
 # ray queries): RAY_QUERY builds of the compute passes, SPIR-V 1.5 for Vulkan 1.2 only (no MSL: Metal keeps the compute
 # traversal).

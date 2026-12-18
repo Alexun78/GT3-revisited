@@ -7,9 +7,11 @@
 #include "render/frame_gen.h"
 #include "render/gpu_timing.h"
 #include "render/guard_band.h"
+#include "render/shaders/generated/present_bench_vert.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -546,6 +548,7 @@ View3D::~View3D() {
     release_cube();
     release_offscreen();
     release_grade_state();
+    release_spatial_state();
     if (placeholder_cube_) SDL_ReleaseGPUTexture(ctx_.device(), placeholder_cube_);
     if (grade_table_) SDL_ReleaseGPUTexture(ctx_.device(), grade_table_);
 }
@@ -1270,7 +1273,19 @@ void View3D::present(SDL_Renderer* renderer, const SDL_FRect& rect, const DrawOp
     const float inset = opt.nearest ? 0.0f : 0.5f;
     const SDL_FRect src{0, 0, float(sw) - (sw < tw ? inset : 0.0f), float(sh) - (sh < th ? inset : 0.0f)};
 #if SDL_VERSION_ATLEAST(3, 4, 0)
-    if (fused_grade && grade_state_) SDL_SetGPURenderState(renderer, grade_state_);
+    // The spatial upscaling (GpuContext::spatial_upscale): a picture smaller than its place enlarged by present_spatial.frag
+    // in the same draw (with the fused grade when there is one); an SDR picture on an SDR output, the colour as it is.
+    SDL_GPURenderState* spatial = nullptr;
+    static const bool bench = [] {
+        const char* e = SDL_getenv("GT3R_SPATIAL_BENCH");
+        return e && *e == '1';
+    }();
+    if (ctx_.spatial_upscale() && !hdr_frame_ && !ctx_.hdr_output() && !opt.nearest && !opt.transmission && shown == wrapper_ &&
+        sw >= 2 && sh >= 2 && (float(sw) < out_w - 0.5f || float(sh) < out_h - 0.5f))
+        spatial = spatial_state(renderer, fused_grade && grade_state_, sw, sh, tw, th);
+    if (spatial && bench) spatial_bench(sw, sh, tw, th, int(std::lround(out_w)), int(std::lround(out_h)));
+    if (spatial) SDL_SetGPURenderState(renderer, spatial);
+    else if (fused_grade && grade_state_) SDL_SetGPURenderState(renderer, grade_state_);
 #else
     (void)fused_grade;
 #endif
@@ -1282,9 +1297,151 @@ void View3D::present(SDL_Renderer* renderer, const SDL_FRect& rect, const DrawOp
     // interface.
     if (opt.cinema.dlss && opt.cinema.tier3 && opt.cinema.temporal_aa && !over) frame_gen::draw_scene(renderer, shown, src, rect);
 #if SDL_VERSION_ATLEAST(3, 4, 0)
-    if (fused_grade && grade_state_) SDL_SetGPURenderState(renderer, nullptr);
+    if (spatial || (fused_grade && grade_state_)) SDL_SetGPURenderState(renderer, nullptr);
 #endif
     SDL_SetTextureAlphaModFloat(shown, 1.0f);
+}
+
+// The spatial upscaling's uniforms (present_spatial.frag's PresentSpatialUniforms; the grade's after them in the GRADE build).
+namespace {
+struct SpatialUniforms {
+    float size[4], last[4], sharp[4];
+};
+
+// The edges' sharpening: the strength (0 .. 2) and the contrast (of the green, 0 .. 1) from which an edge sharpens and over
+// which it comes in fully. GT3R_SPATIAL_SHARP=strength,from,span changes them (for measures and comparisons).
+const float* spatial_sharpness() {
+    static const float* v = [] {
+        static float s[3] = {1.6f, 0.02f, 0.08f};
+        if (const char* e = SDL_getenv("GT3R_SPATIAL_SHARP"))
+            if (std::sscanf(e, "%f,%f,%f", &s[0], &s[1], &s[2]) >= 1) {
+                s[0] = std::clamp(s[0], 0.0f, 2.0f), s[1] = std::clamp(s[1], 0.0f, 1.0f), s[2] = std::max(s[2], 1e-3f);
+                LOG_INFO("Spatial upscaling: strength %.2f, edges from %.3f over %.3f", double(s[0]), double(s[1]), double(s[2]));
+            }
+        return s;
+    }();
+    return v;
+}
+
+SpatialUniforms spatial_uniforms(int sw, int sh, int tw, int th, bool bilinear) {
+    SpatialUniforms u{};
+    const float* k = spatial_sharpness();
+    u.size[0] = float(tw), u.size[1] = float(th), u.size[2] = 1.0f / float(tw), u.size[3] = 1.0f / float(th);
+    u.last[0] = float(std::max(sw - 2, 0)), u.last[1] = float(std::max(sh - 2, 0));
+    u.sharp[0] = k[0], u.sharp[1] = k[1], u.sharp[2] = 1.0f / k[2], u.sharp[3] = bilinear ? 1.0f : 0.0f;
+    return u;
+}
+} // namespace
+
+void View3D::release_spatial_state() {
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+    for (SDL_GPURenderState*& st : spatial_state_)
+        if (st) SDL_DestroyGPURenderState(st), st = nullptr;
+#endif
+    spatial_renderer_ = nullptr;
+    spatial_table_ = nullptr;
+    if (bench_pipe_) SDL_ReleaseGPUGraphicsPipeline(ctx_.device(), bench_pipe_), bench_pipe_ = nullptr;
+    if (bench_vs_) SDL_ReleaseGPUShader(ctx_.device(), bench_vs_), bench_vs_ = nullptr;
+    if (bench_target_) SDL_ReleaseGPUTexture(ctx_.device(), bench_target_), bench_target_ = nullptr;
+    bench_w_ = bench_h_ = 0;
+}
+
+SDL_GPURenderState* View3D::spatial_state(SDL_Renderer* renderer, bool grade, int sw, int sh, int tw, int th) {
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+    if (!renderer || spatial_failed_) return nullptr;
+    SDL_GPUTexture* table = grade ? grade_state_table_ : nullptr;
+    if (spatial_renderer_ != renderer || (grade && spatial_table_ != table)) {
+        // (Another renderer, or the grade's table another texture: the states made again.)
+        SDL_GPURenderState* keep_plain = spatial_renderer_ == renderer ? std::exchange(spatial_state_[0], nullptr) : nullptr;
+        release_spatial_state();
+        spatial_state_[0] = keep_plain;
+        spatial_renderer_ = renderer;
+        spatial_table_ = table;
+    }
+    SDL_GPURenderState*& st = spatial_state_[grade ? 1 : 0];
+    if (!st) {
+        SDL_GPUShader* fs = ctx_.present_spatial_shader(grade);
+        SDL_GPUTextureSamplerBinding tb{table, ctx_.sampler(true, true, true)};
+        SDL_GPURenderStateCreateInfo si{};
+        si.fragment_shader = fs;
+        si.num_sampler_bindings = grade ? 1 : 0;
+        si.sampler_bindings = grade ? &tb : nullptr;
+        st = fs && (!grade || table) ? SDL_CreateGPURenderState(renderer, &si) : nullptr;
+        if (!st) {
+            LOG_WARN("Spatial upscaling: no state for SDL's renderer (%s): the bilinear filter", SDL_GetError());
+            spatial_failed_ = true;
+            return nullptr;
+        }
+    }
+    struct {
+        SpatialUniforms s;
+        GradeUniforms g;
+    } u{spatial_uniforms(sw, sh, tw, th, false), grade_uniforms_};
+    if (!SDL_SetGPURenderStateFragmentUniforms(st, 0, &u, grade ? sizeof(u) : sizeof(u.s))) return nullptr;
+    return st;
+#else
+    (void)renderer, (void)grade, (void)sw, (void)sh, (void)tw, (void)th;
+    return nullptr;
+#endif
+}
+
+// The spatial upscaling's measure (GT3R_SPATIAL_BENCH=1 with GT3R_GPU_TIMING=1): the picture enlarged to its place's size
+// twice more, off screen, by present_spatial.frag's bilinear reference (what SDL's renderer draws without it) and by the
+// upscaling itself, each timed: their difference is what the upscaling adds to the composite, their own times what each
+// would cost as a pass of its own (at the output's size, its stores included).
+void View3D::spatial_bench(int sw, int sh, int tw, int th, int ow, int oh) {
+    SDL_GPUDevice* dev = ctx_.device();
+    if (!gpu_timing::on(dev) || ow < 1 || oh < 1) return;
+    if (!bench_pipe_) {
+        if (!bench_vs_) bench_vs_ = ctx_.create_shader(GT3R_SHADER_CODE(present_bench_vert), true, 0, 1);
+        SDL_GPUShader* fs = ctx_.present_spatial_shader(false);
+        if (!bench_vs_ || !fs) return;
+        SDL_GPUColorTargetDescription ct{};
+        ct.format = GpuContext::kColorFormat;
+        SDL_GPUGraphicsPipelineCreateInfo pi{};
+        pi.vertex_shader = bench_vs_;
+        pi.fragment_shader = fs;
+        pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        pi.target_info.color_target_descriptions = &ct;
+        pi.target_info.num_color_targets = 1;
+        bench_pipe_ = SDL_CreateGPUGraphicsPipeline(dev, &pi);
+        if (!bench_pipe_) return;
+    }
+    if (bench_w_ != ow || bench_h_ != oh) {
+        if (bench_target_) SDL_ReleaseGPUTexture(dev, bench_target_);
+        SDL_GPUTextureCreateInfo ti{};
+        ti.type = SDL_GPU_TEXTURETYPE_2D;
+        ti.width = u32(ow), ti.height = u32(oh);
+        ti.layer_count_or_depth = 1;
+        ti.num_levels = 1;
+        ti.format = GpuContext::kColorFormat;
+        ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        ti.sample_count = SDL_GPU_SAMPLECOUNT_1;
+        bench_target_ = SDL_CreateGPUTexture(dev, &ti);
+        bench_w_ = ow, bench_h_ = oh;
+        if (!bench_target_) return;
+    }
+    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(dev);
+    if (!cmd) return;
+    const float corner[4] = {float(sw) / float(tw), float(sh) / float(th), 0, 0};
+    for (int k = 0; k < 2; ++k) {
+        SDL_GPUColorTargetInfo t{};
+        t.texture = bench_target_;
+        t.load_op = SDL_GPU_LOADOP_DONT_CARE;
+        t.store_op = SDL_GPU_STOREOP_STORE;
+        SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
+        SDL_BindGPUGraphicsPipeline(pass, bench_pipe_);
+        const SDL_GPUTextureSamplerBinding tb{color_, ctx_.sampler(true, true, true)};
+        SDL_BindGPUFragmentSamplers(pass, 0, &tb, 1);
+        const SpatialUniforms u = spatial_uniforms(sw, sh, tw, th, k == 0);
+        SDL_PushGPUVertexUniformData(cmd, 0, corner, sizeof(corner));
+        SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+        gpu_timing::mark(cmd, k == 0 ? "upscale bilinear (bench)" : "upscale spatial (bench)");
+    }
+    SDL_SubmitGPUCommandBuffer(cmd);
 }
 
 void View3D::release_grade_state() {
@@ -1314,12 +1471,8 @@ bool View3D::ensure_grade_state(SDL_Renderer* renderer, SDL_GPUCommandBuffer* cm
         grade_state_renderer_ = renderer;
         grade_state_table_ = bound_table;
     }
-    struct PresentGradeUniforms {
-        float grade[4];
-        float levels[4];
-        float diag[4];
-        float off[4];
-    } pgu{};
+    GradeUniforms& pgu = grade_uniforms_;
+    pgu = {};
     const float d = g.white - g.black;
     pgu.grade[0] = std::clamp(g.curve[0], 0.0f, 1.0f);
     pgu.grade[1] = std::clamp(g.curve[1], 0.0f, 1.0f);

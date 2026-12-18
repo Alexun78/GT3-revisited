@@ -11,6 +11,7 @@ also include the components below; their notices follow.
 | zstd (vendored by libchdr) | 1.5.7 | BSD-3-Clause | Zstandard-compressed CHD hunks |
 | dr_flac (vendored by libchdr) | — | Public domain or MIT-0 | FLAC-compressed CHD hunks |
 | [Arm Accuracy Super Resolution](https://github.com/arm/accuracy-super-resolution-generic-library) (generic library; derived from AMD FidelityFX Super Resolution 2) | 25.06 | MIT | the Arm ASR upscaler, compiled in (`GT3R_ASR` builds only; `render/asr.h`) |
+| [AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) (EASU, RCAS) | 1.0 | MIT | the ideas of the spatial upscaling (`render/shaders/present_spatial.frag`: edge-directed, no overshoot) and the sharpening after the temporal upscaling (`render/shaders/cinema_rcas.frag`, after RCAS); our own shaders, no AMD file included |
 | [libadrenotools](https://github.com/bylaws/libadrenotools) with [liblinkernsbypass](https://github.com/bylaws/liblinkernsbypass) | 8fae8ce (2024-09-10) | BSD-2-Clause | Android arm64: loading a custom Vulkan driver (`[video] gpu_driver`) |
 | [Arm ASTC Encoder](https://github.com/ARM-software/astc-encoder) (astcenc, its library) | 5.3.0 | Apache 2.0 | encoding the models' textures in ASTC (`[video] texture_compression` on GPUs that read it: phones, tablets, Apple), `third_party/astcenc` |
 
@@ -151,6 +152,32 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## AMD FidelityFX Super Resolution 1
+
+The spatial upscaling and the sharpening are our own shaders after FSR 1's EASU and RCAS:
+
+```text
+Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ```
 
 ## libadrenotools and liblinkernsbypass
