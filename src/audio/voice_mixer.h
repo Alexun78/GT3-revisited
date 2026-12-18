@@ -223,6 +223,7 @@ private:
     int sounding_count_ = 0;
     bool rendering_ = false;             // a block renders: block_ and reverb_ are the mixing thread's
     std::vector<Change> changes_;        // made while it renders, replayed after it
+    std::vector<s32> sums_;              // the block's bus sums (VoiceMixer::render; the mixing thread's)
     std::mutex mix_mutex_;               // one mix() at a time
     u64 clock_ = 0;
     float master_ = kOutputTrim;

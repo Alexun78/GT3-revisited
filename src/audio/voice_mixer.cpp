@@ -7,6 +7,13 @@
 
 namespace gt3r {
 
+// The envelope's step, once a voice a sample: inlined into VoiceMixer::render's loop (its only caller, in this file).
+#if defined(_MSC_VER)
+#define GT3R_MIX_INLINE __forceinline
+#else
+#define GT3R_MIX_INLINE inline __attribute__((always_inline))
+#endif
+
 namespace {
 
 constexpr s32 kEnvMax = 0x7FFF;
@@ -406,7 +413,7 @@ s32 VoiceMixer::next_sample(Voice& v) {
 // moves. Exponential decrease scales the step by the level; exponential
 // increase slows down above 0x6000. Returns false once the level has hit
 // the end of its range in the direction of travel.
-bool VoiceMixer::env_tick(Voice& v, int rate, int rate_mask, bool exponential, bool decrease) {
+GT3R_MIX_INLINE bool VoiceMixer::env_tick(Voice& v, int rate, int rate_mask, bool exponential, bool decrease) {
     s32 step = decrease ? -8 + (rate & 3) : 7 - (rate & 3);
     u32 inc = 0x8000;
     if (rate < 44) {
@@ -433,7 +440,7 @@ bool VoiceMixer::env_tick(Voice& v, int rate, int rate_mask, bool exponential, b
     return decrease ? v.env > 0 : v.env < kEnvMax;
 }
 
-void VoiceMixer::step_envelope(Voice& v) {
+GT3R_MIX_INLINE void VoiceMixer::step_envelope(Voice& v) {
     switch (v.phase) {
     case Phase::Attack:
         if (!env_tick(v, (v.adsr1 >> 8) & 0x7F, 0x7F, (v.adsr1 & 0x8000) != 0, false)) {
@@ -524,14 +531,20 @@ void VoiceMixer::render(s16* out, size_t frames, const BlockParams& p) {
     const bool rev = reverb_.mode() != SpuReverb::Off;
     // Each bus sums its voices on its own and is scaled by its gain before the mix (a
     // gain of 1 leaves the sum unchanged), so the reverb return follows the gains too.
-    auto scaled = [&p](const s32 (&sum)[2]) {
+    auto scaled = [&p](const s32* sum) {
         return s32((s64(sum[0]) * p.bus_gain[0] + s64(sum[1]) * p.bus_gain[1]) >> 16);
     };
-    for (size_t n = 0; n < frames; ++n) {
-        s32 bus_l[2] = {}, bus_r[2] = {}, bus_wet_l[2] = {}, bus_wet_r[2] = {};
-        for (int k = 0; k < sounding_count_; ++k) {
-            Voice& v = block_[sounding_[size_t(k)]];
-            if (v.phase == Phase::Off) continue;
+    // A voice at a time over the whole block (its state stays in registers), into the block's sums: a frame's two buses dry
+    // left, dry right, wet left, wet right. The same sums as frame by frame (integer additions, in any order).
+    constexpr size_t kSums = 8;
+    if (sums_.size() < frames * kSums) sums_.resize(frames * kSums);
+    std::fill_n(sums_.begin(), frames * kSums, 0);
+    for (int k = 0; k < sounding_count_; ++k) {
+        Voice& v = block_[sounding_[size_t(k)]];
+        if (v.phase == Phase::Off) continue;
+        s32* sum = sums_.data();
+        const size_t bus = v.bus;
+        for (size_t n = 0; n < frames; ++n, sum += kSums) {
             // Advance the source position by pitch/0x1000 samples.
             v.counter += v.hw_pitch;
             while (v.counter >= 0x1000 && !v.ended) {
@@ -543,7 +556,7 @@ void VoiceMixer::render(s16* out, size_t frames, const BlockParams& p) {
             if (v.ended) {
                 v.phase = Phase::Off;
                 v.data.reset();
-                continue;
+                break;
             }
             // The window, oldest first: Gaussian and cubic read the newest four; sinc all 16.
             const s32* win = v.hist + v.hist_pos + 1;
@@ -553,7 +566,7 @@ void VoiceMixer::render(s16* out, size_t frames, const BlockParams& p) {
                 // Between win[7] and win[8], at the counter's top 8 fraction bits, in the band of the voice's pitch.
                 const s16* w = sinc[sinc_band(v.hw_pitch)][(v.counter >> 4) & 0xFF].data();
                 s64 acc = 0;
-                for (int k = 0; k < kSincTaps; ++k) acc += s32(w[k]) * win[k];
+                for (int t = 0; t < kSincTaps; ++t) acc += s32(w[t]) * win[t];
                 sample = s32(std::clamp<s64>(acc >> 15, -32768, 32767));
             } else if (interp == Interpolation::Gaussian) {
                 // Four taps from the table, each product scaled down on its
@@ -582,14 +595,20 @@ void VoiceMixer::render(s16* out, size_t frames, const BlockParams& p) {
                 v.vol_l = v.target_l, v.vol_r = v.target_r;
             }
             s32 l = (e * v.vol_l) >> 14, r = (e * v.vol_r) >> 14;
-            bus_l[v.bus] += l;
-            bus_r[v.bus] += r;
-            if (v.reverb) bus_wet_l[v.bus] += l, bus_wet_r[v.bus] += r;
-            if (v.phase == Phase::Off) v.data.reset();
+            sum[bus] += l;
+            sum[2 + bus] += r;
+            if (v.reverb) sum[4 + bus] += l, sum[6 + bus] += r;
+            if (v.phase == Phase::Off) {
+                v.data.reset();
+                break;
+            }
         }
-        s32 acc_l = scaled(bus_l), acc_r = scaled(bus_r);
+    }
+    const s32* sum = sums_.data();
+    for (size_t n = 0; n < frames; ++n, sum += kSums) {
+        s32 acc_l = scaled(sum), acc_r = scaled(sum + 2);
         if (rev) {
-            const s32 wet_l = scaled(bus_wet_l), wet_r = scaled(bus_wet_r);
+            const s32 wet_l = scaled(sum + 4), wet_r = scaled(sum + 6);
             s32 rl, rr;
             reverb_.process(wet_l, wet_r, rl, rr);
             acc_l += rl;
