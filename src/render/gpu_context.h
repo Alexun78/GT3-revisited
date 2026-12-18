@@ -315,6 +315,16 @@ public:
     SDL_GPURenderState* srgb_picture_state();
     // Fused post-grade fragment shader for SDL_GPURenderState (View3D::present).
     SDL_GPUShader* present_grade_shader() const { return fs_present_grade_; }
+    // The spatial upscaling ([video] spatial_upscaler, the game's choice): a 3D view drawn smaller than its place on screen
+    // (render_scale under 1, the dynamic resolution) is enlarged with sharper edges than the 2D renderer's bilinear
+    // filter, in the same draw (present_spatial.frag through SDL_GPURenderState, View3D::present). Off by default; not on
+    // OpenGL ES (spatial_upscale_supported). At render_scale 1 and above nothing changes.
+    bool spatial_upscale() const { return spatial_upscale_ && spatial_upscale_supported(); }
+    void set_spatial_upscale(bool on);
+    bool spatial_upscale_supported() const { return !gles_; }
+    // Its fragment shader (made on first use: plain or with the fused grade, in half precision with
+    // half_precision_passes); null where it cannot be made.
+    SDL_GPUShader* present_spatial_shader(bool grade);
     // The optional lighting, post-processing and spray passes (render/cinema_pass.h) can run: a device that takes
     // SPIR-V (Vulkan) or MSL (Metal) shaders, not OpenGL ES.
     bool cinema_supported() const;
@@ -534,6 +544,8 @@ private:
     SDL_GPUShader* fs_srgb_picture_ = nullptr;
     SDL_GPURenderState* srgb_state_ = nullptr;
     bool srgb_state_failed_ = false;
+    bool spatial_upscale_ = false;
+    SDL_GPUShader* fs_present_spatial_[2] = {}; // (present_spatial_shader: plain, with the grade)
     void open_renderer(SDL_Window* window, const GpuOptions& options);
     // model.vert's and model.frag's SPIN_COPIES variants (null: spin_turn items drawn plain)
     SDL_GPUShader *vs_copy_ = nullptr, *fs_copy_ = nullptr;
