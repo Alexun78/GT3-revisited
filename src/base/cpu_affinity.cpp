@@ -146,4 +146,34 @@ void reapply() {
 
 bool active() { return !g_cores.empty(); }
 
+void audio_thread() {
+    thread_local bool done = false;
+    if (done) return;
+    done = true;
+    const char* e = std::getenv("GT3R_AUDIO_CORES");
+    if (!e || !*e) return;
+    if (active()) {
+        LOG_INFO("Audio thread cores (GT3R_AUDIO_CORES=%s): not set, GT3R_CPU_CORES holds every thread", e);
+        return;
+    }
+    const std::vector<int> cores = parse(e);
+    std::string list, freqs;
+    for (int c : cores) {
+        list += (list.empty() ? "" : ",") + std::to_string(c);
+        const long khz = max_freq(c);
+        freqs += (freqs.empty() ? "" : ",") + (khz > 0 ? std::to_string(khz / 1000) : std::string("?"));
+    }
+    bool ok = false;
+#ifdef GT3R_AFFINITY_LINUX
+    if (!cores.empty()) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        for (int c : cores) CPU_SET(c, &set);
+        ok = sched_setaffinity(0, sizeof set, &set) == 0;
+    }
+#endif
+    if (ok) LOG_INFO("Audio thread cores (GT3R_AUDIO_CORES=%s): the mixing thread on %s (top MHz %s)", e, list.c_str(), freqs.c_str());
+    else LOG_WARN("Audio thread cores (GT3R_AUDIO_CORES=%s): not set (cores '%s' of %d)", e, list.c_str(), cpu_count());
+}
+
 } // namespace gt3r::cpu_affinity

@@ -2,6 +2,7 @@
 
 #include "audio/music_file.h"
 #include "base/config.h"
+#include "base/cpu_affinity.h"
 #include "base/flight_recorder.h"
 #include "base/log.h"
 #include "vfs/vfs.h"
@@ -353,6 +354,7 @@ void AudioEngine::set_sfx_volume(float v) {
 
 void SDLCALL AudioEngine::feed_voices(void* user, SDL_AudioStream* stream, int additional, int) {
     auto* self = static_cast<AudioEngine*>(user);
+    cpu_affinity::audio_thread(); // (GT3R_AUDIO_CORES, a test setting: off unless set)
     if (additional <= 0 || self->capture_) return; // (capture: capture() mixes)
     // Render in small blocks so parameter changes land with low latency.
     size_t frames = size_t(additional) / 4;

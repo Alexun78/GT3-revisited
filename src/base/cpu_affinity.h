@@ -14,4 +14,11 @@ void apply_from_env();
 void reapply();
 bool active();
 
+// Test setting GT3R_AUDIO_CORES (off by default; little, little:<n>, big or a list as above): the
+// audio device's mixing thread alone kept on those cores, so that on a big.LITTLE phone it leaves
+// the fast cores to the game and the GPU driver. Called by the mixing callback: the first call on a
+// thread sets it and says so in the log; later calls cost a thread-local test. Nothing while
+// GT3R_CPU_CORES is set (that one moves every thread).
+void audio_thread();
+
 } // namespace gt3r::cpu_affinity
