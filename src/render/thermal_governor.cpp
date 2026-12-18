@@ -8,7 +8,8 @@ namespace gt3r::render {
 
 namespace {
 
-constexpr float kLowestRate = 55; // (a display rate or a fraction of one under this: not a step)
+constexpr float kLowestRate = 55; // (a display rate or a fraction of one under this: not a step, but for the steady rates below)
+constexpr float kSteadyLowest = 30; // the steady rates under the floor: whole fractions of the display's rates down to this
 
 bool same_rate(float a, float b) { return std::abs(a - b) < 0.5f; }
 
@@ -51,6 +52,20 @@ std::vector<ThermalStep> thermal_ladder(std::vector<float> rates, float current_
     const ThermalStep lowest = c.back();
     if (scales.empty()) out.push_back(lowest);
     for (float s : scales) out.push_back({lowest.fps, lowest.display_hz, s});
+    // Under the floor, for a device that cannot hold it at all (a weak phone's CPU): steady rates, the whole fractions of the
+    // display's rates down to 30 (45 on 90 Hz, 40 on 120 Hz: each frame the same number of refreshes, no judder of 2 and 3
+    // in turn), each on the fastest refresh it divides, the resolution's full limit again (the frame's cost is not its pixels
+    // then).
+    std::vector<ThermalStep> steady;
+    for (float r : rates)
+        for (int k = 1; r / float(k) >= kSteadyLowest - 0.01f; ++k)
+            if (const float f = r / float(k); f < lowest.fps - 0.5f && f < kLowestRate) steady.push_back({f, r, 0});
+    std::stable_sort(steady.begin(), steady.end(), [](const ThermalStep& a, const ThermalStep& b) {
+        if (!same_rate(a.fps, b.fps)) return a.fps > b.fps;
+        return a.display_hz > b.display_hz;
+    });
+    steady.erase(std::unique(steady.begin(), steady.end(), [](const ThermalStep& a, const ThermalStep& b) { return same_rate(a.fps, b.fps); }), steady.end());
+    out.insert(out.end(), steady.begin(), steady.end());
     return out;
 }
 
@@ -91,12 +106,13 @@ void ThermalGovernor::reset(std::vector<ThermalStep> ladder, size_t start, const
     step_ = std::min(start, ladder_.size() - 1);
     up_wait_s_ = tune_.up_wait_s;
     blocked_for_s_ = tune_.blocked_s;
+    steady_blocked_for_s_ = tune_.steady_blocked_s;
     blocked_until_s_.assign(ladder_.size(), -1e9);
     last_down_s_ = last_up_s_ = last_trouble_s_ = -1e9;
     cool_since_s_ = -1;
     oem_until_s_ = -1;
     probing_ = false;
-    win_start_s_ = -1, win_time_ms_ = 0, win_frames_ = 0, slow_windows_ = 0, kept_windows_ = 0;
+    win_start_s_ = -1, win_time_ms_ = 0, win_busy_ms_ = 0, win_frames_ = 0, slow_windows_ = 0, kept_windows_ = 0;
     changed_ = false;
 }
 
@@ -120,6 +136,13 @@ size_t ThermalGovernor::nearest(const std::vector<ThermalStep>& ladder, const Th
         if (d < best_d) best_d = d, best = i;
     }
     return best;
+}
+
+float ThermalGovernor::floor_rate() const {
+    float floor = 0;
+    for (const ThermalStep& s : ladder_)
+        if (s.fps >= kLowestRate - 0.5f && (floor == 0 || s.fps < floor)) floor = s.fps;
+    return floor > 0 ? floor : ladder_.back().fps;
 }
 
 bool ThermalGovernor::blocked(double now_s, size_t step) const { return step < blocked_until_s_.size() && blocked_until_s_[step] > now_s; }
@@ -150,7 +173,7 @@ void ThermalGovernor::move_to(double now_s, size_t to, const char* why, double f
     changed_ = true;
     step_ = to;
     ++stats_changes_;
-    win_start_s_ = -1, win_time_ms_ = 0, win_frames_ = 0, slow_windows_ = 0, kept_windows_ = 0; // (the frame rate judged again at the new step)
+    win_start_s_ = -1, win_time_ms_ = 0, win_busy_ms_ = 0, win_frames_ = 0, slow_windows_ = 0, kept_windows_ = 0; // (the frame rate judged again at the new step)
 }
 
 void ThermalGovernor::thermal(double now_s, float headroom, int status) {
@@ -195,40 +218,78 @@ void ThermalGovernor::thermal(double now_s, float headroom, int status) {
     } else {
         cool_since_s_ = -1;
     }
-    if (cool_since_s_ >= 0 && step_ > 0 && now_s >= oem_until_s_ && now_s - cool_since_s_ >= up_wait_s_ && now_s - std::max(last_down_s_, last_up_s_) >= up_wait_s_ &&
+    // (A steady rate under the floor goes back up by its frames' work alone: frame(), "light".)
+    if (cool_since_s_ >= 0 && step_ > 0 && current().fps >= floor_rate() - 0.5f && now_s >= oem_until_s_ && now_s - cool_since_s_ >= up_wait_s_ && now_s - std::max(last_down_s_, last_up_s_) >= up_wait_s_ &&
         !blocked(now_s, step_ - 1))
         move_to(now_s, step_ - 1, heat == Heat::Unknown ? "try" : "cool", 0);
 }
 
-void ThermalGovernor::frame(double now_s, double frame_ms, bool race) {
+void ThermalGovernor::frame(double now_s, double frame_ms, bool race, double busy_ms) {
     account(now_s);
     if (race && stats_start_s_ >= 0 && frame_ms > 0) {
         ++stats_frames_, stats_time_ms_ += frame_ms;
         if (frame_ms > 1.5 * 1000.0 / std::max(1.0f, current().fps)) ++stats_late_;
     }
     if (!race || !(frame_ms > 0) || frame_ms > 250) { // (a load, a pause: judged again from the next frame)
-        win_start_s_ = -1, win_time_ms_ = 0, win_frames_ = 0;
+        win_start_s_ = -1, win_time_ms_ = 0, win_busy_ms_ = 0, win_frames_ = 0;
         return;
     }
     if (win_start_s_ < 0) { // (the window's first frame: its time may go back over what came before)
-        win_start_s_ = now_s, win_time_ms_ = 0, win_frames_ = 0;
+        win_start_s_ = now_s, win_time_ms_ = 0, win_busy_ms_ = 0, win_frames_ = 0;
         return;
     }
     win_time_ms_ += frame_ms, ++win_frames_;
+    win_busy_ms_ += busy_ms >= 0 ? busy_ms : frame_ms;
     if (win_time_ms_ < tune_.perf_window_s * 1000) return;
-    const double fps = win_frames_ * 1000.0 / win_time_ms_;
-    win_start_s_ = now_s, win_time_ms_ = 0, win_frames_ = 0;
-    const float lowest = ladder_.back().fps;
+    const double fps = win_frames_ * 1000.0 / win_time_ms_, busy = win_busy_ms_ / std::max(1, win_frames_);
+    win_start_s_ = now_s, win_time_ms_ = 0, win_frames_ = 0, win_busy_ms_ = 0;
+    const float lowest = floor_rate();
+    // The first step of the floor's rate (its full resolution) and the first steady rate under it (none: the ladder's size).
+    size_t floor_step = 0, steady_step = ladder_.size();
+    while (floor_step + 1 < ladder_.size() && !same_rate(ladder_[floor_step].fps, lowest)) ++floor_step;
+    for (size_t i = floor_step; i < ladder_.size(); ++i)
+        if (ladder_[i].fps < lowest - 0.5f) {
+            steady_step = i;
+            break;
+        }
+    // To a steady rate under the floor: the highest the game keeps (the lowest at the least), the floor's steps not tried
+    // for a while (from a short while, doubled each time).
+    const auto to_steady = [&](const char* why) {
+        size_t to = steady_step;
+        while (to + 1 < ladder_.size() && ladder_[to].fps * tune_.floor_keep_share > fps) ++to;
+        for (size_t i = 0; i < steady_step; ++i) blocked_until_s_[i] = std::max(blocked_until_s_[i], now_s + steady_blocked_for_s_);
+        steady_blocked_for_s_ = std::min(steady_blocked_for_s_ * 2, tune_.blocked_max_s);
+        move_to(now_s, to, why, fps);
+        probing_ = false;
+    };
+    if (current().fps < lowest - 0.5f) {
+        // A steady rate under the floor. Not kept: the next one down. Kept with the frames' work well within the floor's
+        // frame time (the game thread busy under `light_share` of it, its waits for the GPU included): the floor again, as
+        // soon as its steps may be tried.
+        if (fps < tune_.floor_keep_share * current().fps) {
+            if (step_ + 1 < ladder_.size()) move_to(now_s, step_ + 1, "slow", fps), probing_ = false;
+            return;
+        }
+        if (busy < tune_.light_share * 1000.0 / lowest && !blocked(now_s, floor_step)) move_to(now_s, floor_step, "light", fps);
+        return;
+    }
     if (same_rate(current().fps, lowest)) {
         // The lowest rate not kept for a few windows in a row (the dynamic resolution holds frames up to 10% over its
         // target: 55 fps under a 60 limit for minutes on a warm OnePlus 10T): the resolution's next limit, and this step not
-        // tried again for a while.
+        // tried again for a while. Far under it (a weak CPU: 45 fps under 60, frames of 2 and 3 refreshes in turn, which
+        // the eye sees as judder), or with no resolution step left: a steady rate under it.
         if (fps >= tune_.floor_keep_share * current().fps) {
             slow_windows_ = 0;
             return;
         }
-        if (++slow_windows_ < tune_.floor_windows || step_ + 1 >= ladder_.size()) return;
+        if (++slow_windows_ < tune_.floor_windows) return;
         slow_windows_ = 0;
+        const bool resolution_left = step_ + 1 < steady_step;
+        if (steady_step < ladder_.size() && (!resolution_left || fps < tune_.steady_share * current().fps)) {
+            to_steady("uneven");
+            return;
+        }
+        if (!resolution_left) return;
         blocked_until_s_[step_] = std::max(blocked_until_s_[step_], now_s + blocked_for_s_);
         blocked_for_s_ = std::min(blocked_for_s_ * 2, tune_.blocked_max_s);
         move_to(now_s, step_ + 1, "slow", fps);

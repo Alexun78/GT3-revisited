@@ -15,6 +15,12 @@
 //    the wait before the next doubles (up to 8 minutes), and comes back down after 5 minutes held without trouble.
 //  - the frame rate itself: a step whose rate the game does not keep (under 92% of it over 3 s of a race's frames) gives
 //    way at once to the highest rate it does keep, and is not tried again for 2 minutes (doubled each time, up to 10).
+//  - under the floor (the lowest rate of 55 and over: 60), steady rates, whole fractions of the display's rates down to 30
+//    (45 on 90 Hz, 40 and 30 on 120 Hz): a device far from keeping the floor (under 85% of it: 45 fps under 60 on a weak phone's CPU,
+//    frames of 2 and 3 refreshes in turn, judder) or past its last resolution step takes the highest steady rate it keeps,
+//    the floor's steps not tried for 30 s (doubled each time it fails again, up to 10 minutes); it goes back to the floor
+//    as soon as they may be tried and its frames' work (the game thread's, the waits for the GPU in it) is under 70% of the
+//    floor's frame time.
 // The gap between cool and warm and the waits keep it from pumping: a step changes every 20 s at the most going down,
 // every minute at the most going up. Without any thermal reading (a computer, Android 10 and older) only the frame rate
 // moves it, and every minute it may try a step up.
@@ -56,6 +62,9 @@ struct ThermalTuning {
     double perf_window_s = 3;                      // a race's frames judged together
     float keep_share = 0.92f;                      // a rate kept: this share of it on average
     float floor_keep_share = 0.95f;                // the lowest rate kept: this share of it, else a resolution step down
+    float steady_share = 0.85f;                    // the floor under this share of it: a steady rate under it at once
+    float light_share = 0.70f;                     // a steady rate's frames this light (busy share of the floor's frame): the floor
+    double steady_blocked_s = 30;                  // the floor's steps after a fall to a steady rate: not tried for this long
     int floor_windows = 2;                         // ...after this many windows in a row under it
     float sudden_share = 0.65f;                    // a rate kept for sudden_kept_windows windows, then under this share
     int sudden_kept_windows = 5;                   //   of it: the vendor's own throttling (a resolution step at once if
@@ -80,7 +89,9 @@ public:
     void thermal(double now_s, float headroom, int status);
     // A frame of `frame_ms` that ended at `now_s`; `race`: a race's frame, judged for the frame rate (not a load's: over
     // 250 ms starts the window again).
-    void frame(double now_s, double frame_ms, bool race);
+    // `busy_ms`: the frame's work on the game thread (its waits for the GPU in it), for a steady rate's way back up (under
+    // 0: the frame's time).
+    void frame(double now_s, double frame_ms, bool race, double busy_ms = -1);
 
     size_t step() const { return step_; }
     const ThermalStep& current() const { return ladder_[step_]; }
@@ -107,6 +118,7 @@ private:
     void move_to(double now_s, size_t to, const char* why, double fps);
     void account(double now_s);
     bool blocked(double now_s, size_t step) const;
+    float floor_rate() const; // the lowest rate of the ladder's ordinary steps (55 and over)
 
     std::vector<ThermalStep> ladder_{ThermalStep{}};
     Tuning tune_;
@@ -122,13 +134,14 @@ private:
     double up_wait_s_ = 60;
     bool probing_ = false; // the last change was a step up, not yet held for probe_s
     // The frame rate: a window of a race's frames.
-    double win_start_s_ = -1, win_time_ms_ = 0;
+    double win_start_s_ = -1, win_time_ms_ = 0, win_busy_ms_ = 0;
     int win_frames_ = 0;
     int slow_windows_ = 0; // windows in a row under the lowest rate
     int kept_windows_ = 0; // windows in a row that kept the rate of a step above the lowest
     // A rate not kept: steps at or above it blocked until a time.
     std::vector<double> blocked_until_s_;
     double blocked_for_s_ = 120;
+    double steady_blocked_for_s_ = 30;
     bool changed_ = false;
     Change change_;
     // Statistics.
