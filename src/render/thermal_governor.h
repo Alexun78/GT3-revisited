@@ -19,8 +19,9 @@
 //    (45 on 90 Hz, 40 and 30 on 120 Hz): a device far from keeping the floor (under 85% of it: 45 fps under 60 on a weak phone's CPU,
 //    frames of 2 and 3 refreshes in turn, judder) or past its last resolution step takes the highest steady rate it keeps,
 //    the floor's steps not tried for 30 s (doubled each time it fails again, up to 10 minutes); it goes back to the floor
-//    as soon as they may be tried and its frames' work (the game thread's, the waits for the GPU in it) is under 70% of the
-//    floor's frame time.
+//    as soon as they may be tried and its frames' work (the game thread's, the waits for the GPU in it) is under 55% of the
+//    floor's frame time (at the steady rate the other threads, the sound's, leave the game thread more of a small CPU: 70%
+//    took a 2-core phone back up to 54 fps under 60).
 // The gap between cool and warm and the waits keep it from pumping: a step changes every 20 s at the most going down,
 // every minute at the most going up. Without any thermal reading (a computer, Android 10 and older) only the frame rate
 // moves it, and every minute it may try a step up.
@@ -63,7 +64,7 @@ struct ThermalTuning {
     float keep_share = 0.92f;                      // a rate kept: this share of it on average
     float floor_keep_share = 0.95f;                // the lowest rate kept: this share of it, else a resolution step down
     float steady_share = 0.85f;                    // the floor under this share of it: a steady rate under it at once
-    float light_share = 0.70f;                     // a steady rate's frames this light (busy share of the floor's frame): the floor
+    float light_share = 0.55f;                     // a steady rate's frames this light (busy share of the floor's frame): the floor
     double steady_blocked_s = 30;                  // the floor's steps after a fall to a steady rate: not tried for this long
     int floor_windows = 2;                         // ...after this many windows in a row under it
     float sudden_share = 0.65f;                    // a rate kept for sudden_kept_windows windows, then under this share
